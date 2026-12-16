@@ -2,6 +2,9 @@ import copy
 import json
 import tempfile
 import time
+import threading
+import sys
+import subprocess
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -26,8 +29,9 @@ REPORT = [{"stack": "demo", "resources": [
 
 class ReviewTests(unittest.TestCase):
     def session(self, tmp):
-        return ReviewSession(Mock(profile="test", region="us-east-1"), REPORT,
-                             metadata("test", "us-east-1", "demo"), tmp, cli)
+        aws = Mock(profile="test", region="us-east-1")
+        aws.list_profiles.return_value = ["Production", "Staging", "test"]
+        return ReviewSession(aws, REPORT, metadata("test", "us-east-1", "demo"), tmp, cli)
 
     def test_links_and_static_redaction(self):
         html = render_html(REPORT, metadata("test", "us-east-1", "demo"))
@@ -92,7 +96,7 @@ class ReviewTests(unittest.TestCase):
             for text in ("Run audit", "Plan &amp; Repair", "Verify resource", "Investigate deletion", "Review live differences"):
                 self.assertIn(text,page)
             with patch.object(cli,"audit",return_value=REPORT):
-                s.dispatch("audit",{"stack":"demo"})
+                s.dispatch("audit",{"stack":"demo","revision":s.revision})
                 for _ in range(100):
                     if not s.running:
                         break
@@ -109,8 +113,84 @@ class ReviewTests(unittest.TestCase):
             s = self.session(tmp)
             with patch.object(cli,"investigate") as investigate:
                 with self.assertRaises(ReviewError):
-                    s.dispatch("investigate",{"stack":"demo","logical":"Queue","log_group":"logs","since":"2026-01-01"})
+                    s.dispatch("investigate",{"stack":"demo","logical":"Queue","log_group":"logs","since":"2026-01-01","revision":s.revision})
                 investigate.assert_not_called()
+
+    def test_profile_switch_clears_context_and_old_plans(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = self.session(tmp)
+            old_revision = s.revision
+            req = {"key":"0:0","revision":old_revision}
+            html = s.page()
+            self.assertIn('id="aws-profile"', html)
+            self.assertIn('value="Production"', html)
+            self.assertIn('value="Staging"', html)
+            self.assertIn('value="test" selected', html)
+            with patch.object(cli,"build_plan",return_value={"action":"tag"}), patch.object(cli,"apply_plan") as apply:
+                plan = s.dispatch("plan",{**req,"direction":"keep"})
+                s.dispatch("profile",{"profile":"Production","revision":old_revision})
+                self.assertEqual(s.aws.profile,"Production")
+                self.assertEqual(s.aws.region,"us-east-1")
+                self.assertEqual(s.report,[])
+                self.assertEqual(s.plans,{})
+                self.assertEqual(s.meta["profile"],"Production")
+                for action in ("apply","verify","audit","investigate","profile"):
+                    with self.subTest(action=action), self.assertRaises(ReviewError):
+                        s.dispatch(action,{**req,"plan":plan["id"],"confirmation":plan["confirmation"]})
+                apply.assert_not_called()
+
+    def test_unknown_profile_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = self.session(tmp)
+            with self.assertRaises(ReviewError):
+                s.dispatch("profile",{"profile":"unknown","revision":s.revision})
+            self.assertEqual(s.aws.profile,"test")
+
+    def test_cancel_audit_keeps_prior_inventory_and_no_partial_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = self.session(tmp)
+            started = threading.Event()
+            def slow_audit(aws, *args):
+                started.set()
+                aws.pause(10)
+                return REPORT
+            req = {"revision":s.revision}
+            with patch.object(cli,"audit",side_effect=slow_audit):
+                s.dispatch("audit",{**req,"stack":"demo"})
+                self.assertTrue(started.wait(2))
+                with self.assertRaises(ReviewError):
+                    s.dispatch("profile",{**req,"profile":"Production"})
+                s.dispatch("cancel",req)
+                for _ in range(100):
+                    if not s.running:
+                        break
+                    time.sleep(.01)
+                self.assertFalse(s.running)
+                self.assertTrue(s.job_status()["cancelled"])
+                self.assertEqual(s.report,REPORT)
+                self.assertEqual(list(Path(tmp).iterdir()),[])
+                self.assertIsNone(s.audit_error)
+            s.dispatch("profile",{**req,"profile":"Staging"})
+            self.assertEqual(s.aws.profile,"Staging")
+
+    def test_cancel_running_cli_subprocess(self):
+        event = threading.Event()
+        aws = cli.AWS("test","us-east-1",cancel_event=event)
+        timer = threading.Timer(.1,event.set)
+        timer.start()
+        try:
+            start = time.monotonic()
+            with self.assertRaises(cli.AuditCancelled):
+                aws._run([sys.executable,"-c","import time; time.sleep(10)"])
+            self.assertLess(time.monotonic()-start,4)
+        finally:
+            timer.cancel()
+
+    def test_list_profiles_is_local(self):
+        aws = cli.AWS("Production","us-east-1")
+        with patch.object(cli.subprocess,"run",return_value=subprocess.CompletedProcess([],0,"Staging\nProduction\nStaging\n","")) as run:
+            self.assertEqual(aws.list_profiles(),["Production","Staging"])
+            self.assertEqual(run.call_args.args[0],["aws","configure","list-profiles","--no-cli-pager"])
 
 
 if __name__ == "__main__":

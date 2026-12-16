@@ -20,17 +20,64 @@ class Failure(Exception):
 class AWSFailure(Failure):
     pass
 
+class AuditCancelled(Exception):
+    pass
+
+
 class AWS:
-    def __init__(self, profile, region):
+    def __init__(self, profile, region, cancel_event=None):
         self.profile, self.region = profile, region
+        self.cancel_event = cancel_event
+
+    def list_profiles(self):
+        # Local AWS CLI configuration only; no credential values or API calls.
+        p = subprocess.run(["aws", "configure", "list-profiles", "--no-cli-pager"],
+                           capture_output=True, text=True, env={**os.environ, "AWS_PAGER": ""},
+                           timeout=10)
+        if p.returncode:
+            raise AWSFailure(p.stderr.strip() or "Could not list AWS profiles")
+        return sorted(set(line.strip() for line in p.stdout.splitlines() if line.strip()), key=str.casefold)
+
+    def check_cancelled(self):
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            raise AuditCancelled("Audit cancelled locally")
+
+    def _run(self, command):
+        env = {**os.environ, "AWS_PAGER": ""}
+        if self.cancel_event is None:
+            return subprocess.run(command, capture_output=True, text=True, env=env)
+        self.check_cancelled()
+        # Only the read-only UI audit uses cancellable subprocesses.
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True, env=env) as process:
+            while True:
+                if self.cancel_event.is_set():
+                    process.terminate()
+                    try:
+                        process.communicate(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.communicate()
+                    raise AuditCancelled("Audit cancelled locally")
+                try:
+                    stdout, stderr = process.communicate(timeout=.25)
+                except subprocess.TimeoutExpired:
+                    continue
+                self.check_cancelled()
+                return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+    def pause(self, seconds):
+        if self.cancel_event is None:
+            time.sleep(seconds)
+        elif self.cancel_event.wait(seconds):
+            self.check_cancelled()
 
     def call(self, service, operation, *args):
         command = ["aws", service, operation, "--region", self.region,
                    "--output", "json", "--no-cli-pager", *args]
         if self.profile:
             command += ["--profile", self.profile]
-        p = subprocess.run(command, capture_output=True, text=True,
-                           env={**os.environ, "AWS_PAGER": ""})
+        p = self._run(command)
         if p.returncode:
             raise AWSFailure(p.stderr.strip() or "AWS CLI failed")
         return json.loads(p.stdout) if p.stdout.strip() else {}
@@ -68,7 +115,10 @@ def wait_drift(aws, stack, timeout=600, progress=None):
             raise Failure(result.get("DetectionStatusReason", status))
         if time.monotonic() >= deadline:
             raise Failure("Drift detection timed out")
-        time.sleep(3)
+        if getattr(aws, "cancel_event", None) is not None and hasattr(aws, "pause"):
+            aws.pause(3)
+        else:
+            time.sleep(3)
     if progress:
         progress.stage("Fetching drift results", stack)
     return aws.call("cloudformation", "describe-stack-resource-drifts",

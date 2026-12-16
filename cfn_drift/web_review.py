@@ -7,6 +7,7 @@ import json
 import re
 import secrets
 import sys
+import subprocess
 import time
 from pathlib import Path
 
@@ -98,25 +99,50 @@ const hash=location.hash;
 selectTab(hash==='#verify-menu'?'verify':hash==='#investigate-menu'?'investigate':hash==='#overview'?'repair':'audit');
 maybeReview(document.getElementById(hash.slice(1)));
 const auditButton=document.getElementById('run-audit'), auditStatus=document.getElementById('audit-status'), auditBar=document.getElementById('audit-bar');
+const profileSelect=document.getElementById('aws-profile'), profileStatus=document.getElementById('profile-status');
+const cancelButton=document.getElementById('cancel-audit');
+const originalProfile=profileSelect.value;
+profileSelect.addEventListener('change',async()=>{
+  const chosen=profileSelect.value;
+  if(!window.confirm('Switch AWS profile? The current audit view and pending plans will be cleared.')){
+    profileSelect.value=originalProfile;return;
+  }
+  profileSelect.disabled=true;
+  try{
+    await api('profile',null,{profile:chosen||null});
+    location.replace(location.pathname);
+  }catch(e){profileStatus.textContent=e.message;profileSelect.value=originalProfile;profileSelect.disabled=false;}
+});
+cancelButton.addEventListener('click',async()=>{
+  cancelButton.disabled=true;
+  try{await api('cancel',null);auditStatus.textContent='Cancelling audit…';}
+  catch(e){auditStatus.textContent=e.message;cancelButton.disabled=false;}
+});
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function watchAudit(){
-  auditButton.disabled=true;
+  auditButton.disabled=true;profileSelect.disabled=true;cancelButton.hidden=false;
   try{
     while(true){
       const s=await api('status',null);
       auditStatus.textContent=s.message;
       auditBar.hidden=false;if(s.total){auditBar.max=s.total;auditBar.value=s.completed;}else{auditBar.removeAttribute('value');}
-      if(!s.running){if(s.error)throw Error(s.error);location.reload();return;}
+      cancelButton.disabled=Boolean(s.cancelling||s.finalizing);
+      if(!s.running){
+        cancelButton.hidden=true;
+        if(s.cancelled){auditStatus.textContent=s.message;profileSelect.disabled=false;auditButton.disabled=false;return;}
+        if(s.error)throw Error(s.error);
+        location.reload();return;
+      }
       await delay(1000);
     }
-  }catch(e){auditStatus.textContent=e.message;auditButton.disabled=false;}
+  }catch(e){auditStatus.textContent=e.message;auditButton.disabled=false;profileSelect.disabled=false;cancelButton.hidden=true;}
 }
 auditButton.addEventListener('click',async()=>{
-  auditButton.disabled=true;
+  auditButton.disabled=true;profileSelect.disabled=true;
   try{
     await api('audit',null,{stack:document.getElementById('audit-stack').value.trim()});
     await watchAudit();
-  }catch(e){auditStatus.textContent=e.message;auditButton.disabled=false;}
+  }catch(e){auditStatus.textContent=e.message;auditButton.disabled=false;profileSelect.disabled=false;}
 });
 if(document.body.dataset.running==='true')watchAudit();
 for(const action of ['verify','investigate']){
@@ -148,6 +174,34 @@ class ReviewSession:
         self.audit_error = None
         self.last_report = None
         self.progress = None
+        self.job_lock = threading.Lock()
+        self.cancel_event = threading.Event()
+        self.cancelled = False
+        self.finalizing = False
+        self.worker = None
+
+    def profile_options(self):
+        try:
+            profiles = self.aws.list_profiles()
+            if not isinstance(profiles, list):
+                raise ReviewError("Could not list AWS profiles")
+            return profiles, None
+        except (OSError, subprocess.SubprocessError, self.cli.Failure, ReviewError) as exc:
+            return [], str(exc)
+
+    def switch_profile(self, profile):
+        profiles, error = self.profile_options()
+        if profile is not None and (not isinstance(profile, str) or profile not in profiles):
+            raise ReviewError(error or "Profile is not in local AWS CLI configuration")
+        if profile != self.aws.profile:
+            self.aws = self.cli.AWS(profile, self.aws.region)
+            self.plans.clear()
+            self.report = []
+            self.meta = metadata(profile, self.aws.region, "No audit yet")
+            self.last_report = self.progress = self.audit_error = None
+            self.cancelled = False
+            self.revision = secrets.token_urlsafe(12)
+        return {"profile": profile, "region": self.aws.region}
 
     @staticmethod
     def validate_stack(stack):
@@ -158,26 +212,38 @@ class ReviewSession:
     def audit_job(self, stack):
         self.progress = AuditProgress(io.StringIO(), False)
         try:
+            audit_aws = self.cli.AWS(self.aws.profile, self.aws.region, cancel_event=self.cancel_event)
+            audit_aws.check_cancelled()
             progress = self.progress
             if stack == "all":
-                stacks = self.aws.call("cloudformation", "list-stacks").get("StackSummaries", [])
+                stacks = audit_aws.call("cloudformation", "list-stacks").get("StackSummaries", [])
                 targets = [s["StackId"] for s in sorted(stacks, key=lambda s: bool(s.get("ParentId")))
                            if s["StackStatus"] != "DELETE_COMPLETE"]
             else:
                 targets = [stack]
             progress.discover(targets)
             visited = set()
-            report = [entry for target in targets for entry in self.cli.audit(self.aws, target, visited, progress)]
+            report = []
+            for target in targets:
+                audit_aws.check_cancelled()
+                report.extend(self.cli.audit(audit_aws, target, visited, progress))
+            with self.job_lock:
+                audit_aws.check_cancelled()
+                self.finalizing = True
             progress.stage("Writing report")
             meta = metadata(self.aws.profile, self.aws.region, stack if stack != "all" else "All non-deleted stacks in selected region")
             path = Path(self.directory) / report_path("").name
             saved = write_report(path, report, meta)
             self.report, self.meta, self.last_report = report, meta, str(saved)
             self.revision = secrets.token_urlsafe(12)
+        except self.cli.AuditCancelled:
+            self.cancelled = True
         except Exception as exc:
             self.audit_error = str(exc)
         finally:
-            self.running = False
+            with self.job_lock:
+                self.finalizing = False
+                self.running = False
 
     def job_status(self):
         progress = self.progress
@@ -187,9 +253,14 @@ class ReviewSession:
             with progress.lock:
                 message = progress._line()
                 total, completed = len(progress.known), len(progress.completed)
+        if self.running and self.cancel_event.is_set():
+            message = "Cancelling audit locally…"
         if not self.running:
-            message = self.audit_error or self.last_report or "Ready"
-        return {"running": self.running, "message": message, "error": self.audit_error, "total": total, "completed": completed}
+            message = ("Audit cancelled. No incomplete report saved. AWS detections already started may continue."
+                       if self.cancelled else self.audit_error or self.last_report or "Ready")
+        return {"running": self.running, "message": message, "error": self.audit_error,
+                "total": total, "completed": completed, "cancelled": self.cancelled,
+                "cancelling": self.running and self.cancel_event.is_set(), "finalizing": self.finalizing}
 
 
     def resource(self, key):
@@ -225,13 +296,28 @@ class ReviewSession:
     def dispatch(self, action, data):
         if action == "status":
             return self.job_status()
+        if data.get("revision") != self.revision:
+            raise ReviewError("Audit or AWS profile changed; reload the page before continuing")
+        if action == "cancel":
+            with self.job_lock:
+                if not self.running:
+                    raise ReviewError("No active audit")
+                if self.finalizing:
+                    raise ReviewError("Audit is completing its report; wait for it to finish")
+                self.cancel_event.set()
+            return {"cancelling": True}
         if self.running:
-            raise ReviewError("Audit is running; wait before starting another action")
+            raise ReviewError("Audit is running; wait or cancel before starting another action")
+        if action == "profile":
+            return self.switch_profile(data.get("profile"))
         if action == "audit":
             stack = self.validate_stack(data.get("stack"))
             self.plans.clear()
+            self.cancel_event = threading.Event()
+            self.cancelled = self.finalizing = False
             self.running, self.audit_error, self.progress = True, None, None
-            threading.Thread(target=self.audit_job, args=(stack,), daemon=True).start()
+            self.worker = threading.Thread(target=self.audit_job, args=(stack,), daemon=True)
+            self.worker.start()
             return {"running": True}
         if action in ("verify", "investigate"):
             stack = self.validate_stack(data.get("stack"))
@@ -247,8 +333,6 @@ class ReviewSession:
                           or not isinstance(since, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", since)):
                 raise ReviewError("Enter a valid log group and UTC start date")
             return self.cli.investigate(self.aws, stack, logical, group or None, since or None)
-        if data.get("revision") != self.revision:
-            raise ReviewError("Audit changed; reload the page before reviewing or applying")
         key = data.get("key")
         self.resource(key)
         if action == "review":
@@ -289,6 +373,20 @@ class ReviewSession:
         html = render_html(self.report, self.meta, live=True)
         html = html.replace("</head>", f'<meta name="review-token" content="{self.token}">'
                             f'<meta name="review-revision" content="{self.revision}"></head>', 1)
+        profiles, error = self.profile_options()
+        options = ['<option value=""' + (' selected' if self.aws.profile is None else '') + '>Default credential chain</option>']
+        if self.aws.profile and self.aws.profile not in profiles:
+            profiles = [self.aws.profile] + profiles
+        for profile in profiles:
+            # HTML attribute and text are escaped independently.
+            selected = " selected" if profile == self.aws.profile else ""
+            options.append(f'<option value="{html_escape(profile)}"{selected}>{html_escape(profile)}</option>')
+        disabled = " disabled" if self.running else ""
+        selector = (f'<div class="profile-switch"><label for="aws-profile">AWS profile</label>'
+                    f'<select id="aws-profile"{disabled}>{"".join(options)}</select>'
+                    f'<span class="muted">Region: {html_escape(self.aws.region)}</span>'
+                    f'<span id="profile-status" class="muted" aria-live="polite">{html_escape(error or "")}</span>'
+                    '<button type="button" id="cancel-audit" hidden>Cancel audit</button></div>')
         menu = """
 <nav class="card"><a data-tab="audit" href="#audit-menu">Audit</a> · <a data-tab="repair" href="#overview">Plan &amp; Repair</a> ·
 <a data-tab="verify" href="#verify-menu">Verify</a> · <a data-tab="investigate" href="#investigate-menu">Investigate</a></nav>
@@ -312,7 +410,7 @@ class ReviewSession:
 """
         if self.last_report:
             menu += f'<p class="muted">Latest report: <code>{html_escape(self.last_report)}</code></p>'
-        html = html.replace("</header>", "</header>"+menu+'<div id="audit-results">', 1)
+        html = html.replace("</header>", selector+"</header>"+menu+'<div id="audit-results">', 1)
         html = html.replace("</main>", "</div></main>", 1)
         html = html.replace("<body>", f'<body data-running="{str(self.running).lower()}">', 1)
         return html.replace("</body>", f'<script nonce="{self.nonce}">{NAV_SCRIPT}\n{SCRIPT}</script></body>', 1)
@@ -352,7 +450,7 @@ def serve(aws, report, meta, directory, cli):
                 or not hmac.compare_digest(self.headers.get("X-Review-Token", ""), session.token)):
                 self.reply(403, {"error": "Invalid local review session"})
                 return
-            if self.path not in ("/api/review", "/api/plan", "/api/apply", "/api/audit", "/api/status", "/api/verify", "/api/investigate"):
+            if self.path not in ("/api/review", "/api/plan", "/api/apply", "/api/audit", "/api/status", "/api/verify", "/api/investigate", "/api/profile", "/api/cancel"):
                 self.reply(404, {"error": "Not found"})
                 return
             try:
@@ -375,4 +473,7 @@ def serve(aws, report, meta, directory, cli):
         try:
             server.serve_forever()
         except KeyboardInterrupt:
+            session.cancel_event.set()
+            if session.worker is not None:
+                session.worker.join(timeout=4)
             print("Review server stopped.", file=sys.stderr)

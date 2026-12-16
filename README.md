@@ -2,7 +2,7 @@
 
 Personal, provider-native CLI for auditing CloudFormation drift, investigating SQS queue deletions, and selectively repairing missing dead-letter queues without redeploying the stack.
 
-**Status:** v0.4.0. Audit supports all resource types exposed by CloudFormation; remediation is intentionally limited to SQS DLQ recreation and tag-only discrepancies. Not a general-purpose auto-repair engine.
+**Status:** v0.4.1. Audit supports all resource types exposed by CloudFormation; remediation is intentionally limited to SQS DLQ recreation and tag-only discrepancies. Not a general-purpose auto-repair engine.
 
 ## Install
 
@@ -38,7 +38,18 @@ All commands require an explicit AWS region. The profile is optional; if omitted
 cfn-drift ui --profile my-profile --region us-east-1
 ```
 
-Open the printed localhost URL in your browser. The UI binds only to 127.0.0.1
+Open the printed localhost URL in your browser. The top bar lists profiles from
+`aws configure list-profiles`; choose a profile without restarting the UI.
+Changing profiles clears the current inventory and pending plans, keeps previously
+saved reports on disk, and retains the selected region. The initial profile is
+optional. Stale tabs cannot execute actions after a profile switch.
+Click **Cancel audit** to stop a running audit locally. In-flight AWS CLI
+subprocesses are terminated; CloudFormation drift detections already accepted by
+AWS may continue. No partial audit report is saved. The last completed inventory
+is preserved until a new audit or profile switch. Profile changes are blocked
+until cancellation completes. Repairs are deliberately not interrupted mid-write.
+
+The UI binds only to 127.0.0.1
 on a randomly selected port; run locally, do not expose or proxy it. No AWS
 requests are made until you choose an action. Ctrl+C stops the local server.
 
@@ -150,7 +161,7 @@ CloudTrail Event History covers the last 90 days. An explicit CloudTrail CloudWa
 
 ## Repair safety model
 
-- Only SQS resources are writable in v0.4.0.
+- Only SQS resources are writable in v0.4.1.
 - Recreates a deleted DLQ only if an existing same-stack source queue references its original ARN. No source queue, SNS subscription, or ECS service is modified.
 - Retrieves the deployed template and stack parameters/tags. Supported template intrinsics: Ref to known values, Fn::Sub. Unresolved or unsupported expressions fail closed.
 - Uses original queue name, declared attributes and tags. Rechecks queue existence, current account, stable stack state, and resource drift before creation.
