@@ -2,7 +2,7 @@
 
 Personal, provider-native CLI for auditing CloudFormation drift, investigating SQS queue deletions, and selectively repairing missing dead-letter queues without redeploying the stack.
 
-**Status:** v0.1.0 (initial MVP). Audit supports all resource types exposed by CloudFormation; remediation is intentionally limited to SQS DLQ recreation and tag-only discrepancies. Not a general-purpose auto-repair engine.
+**Status:** v0.2.0. Audit supports all resource types exposed by CloudFormation; remediation is intentionally limited to SQS DLQ recreation and tag-only discrepancies. Not a general-purpose auto-repair engine.
 
 ## Install
 
@@ -30,11 +30,33 @@ cfn-drift repair --profile my-profile --region us-east-1 --stack my-stack --reso
 
 All commands require an explicit AWS region. The profile is optional; if omitted the AWS CLI credential chain applies. A repair previews the exact plan by default. The final command permits writes only after typing the account/region/queue name in an interactive terminal. The plan is recalculated immediately before applying it; any discrepancy aborts.
 
+## Terminal views
+
+The audit command automatically renders a color-coded table when stdout is a terminal.
+Piped or redirected output stays JSON for compatibility. All terminal views operate on
+the same read-only audit report; they do not execute repairs.
+
+```bash
+cfn-drift audit --profile my-profile --region us-east-1 --stack my-stack
+cfn-drift audit --profile my-profile --region us-east-1 --all --drift-only
+cfn-drift audit --profile my-profile --region us-east-1 --all --pager
+cfn-drift audit --profile my-profile --region us-east-1 --all --interactive
+cfn-drift audit --profile my-profile --region us-east-1 --all --format json
+```
+
+In the full-screen explorer: arrow keys or j/k move through resources; Page Up/Down
+scroll; Enter opens full details; Escape/Enter returns to the list; D toggles
+drift-only (includes unchecked/error states); S cycles stacks; / searches stack,
+logical ID, type, status or difference path; C clears search; Q exits.
+The explorer requires a compatible interactive terminal (Python curses).
+The pager uses less when it is available, otherwise the report prints normally.
+Set NO_COLOR to disable ANSI colors in the table. Audit exit codes remain unchanged.
+
 ## Audit
 
 - Fresh stack drift detection with bounded polling and recursive audit of nested stacks.
 - All supported resources and states reported, including unsupported/not-checked states.
-- JSON output, suitable for scripting; redirect to a protected local report directory if needed.
+- Terminal tables and interactive browser, plus JSON output for scripting; redirect to a protected local report directory if needed.
 - Audit reports omit actual/expected property values by default to avoid exposing secrets.
 - Exit status: 0 for synchronized audit/verification or successful preview; 2 for incomplete/non-synchronized audit or verification; 1 for a command failure.
 
@@ -46,7 +68,7 @@ CloudTrail Event History covers the last 90 days. An explicit CloudTrail CloudWa
 
 ## Repair safety model
 
-- Only SQS resources are writable in v0.1.0.
+- Only SQS resources are writable in v0.2.0.
 - Recreates a deleted DLQ only if an existing same-stack source queue references its original ARN. No source queue, SNS subscription, or ECS service is modified.
 - Retrieves the deployed template and stack parameters/tags. Supported template intrinsics: Ref to known values, Fn::Sub. Unresolved or unsupported expressions fail closed.
 - Uses original queue name, declared attributes and tags. Rechecks queue existence, current account, stable stack state, and resource drift before creation.

@@ -10,6 +10,8 @@ from urllib.parse import urlparse
 
 import yaml
 
+from .display import show_audit
+
 class Failure(Exception):
     pass
 
@@ -300,6 +302,12 @@ def parse(argv=None):
             g = p.add_mutually_exclusive_group(required=True)
             g.add_argument("--stack")
             g.add_argument("--all", action="store_true")
+            p.add_argument("--format", choices=("auto", "table", "json"), default="auto",
+                           help="Auto: table on terminals, JSON when piped")
+            view = p.add_mutually_exclusive_group()
+            view.add_argument("--interactive", action="store_true", help="Browse resources with keyboard")
+            view.add_argument("--pager", action="store_true", help="Display report in less when available")
+            p.add_argument("--drift-only", action="store_true", help="Hide IN_SYNC resources in terminal views")
         else:
             p.add_argument("--stack", required=True)
             p.add_argument("--resource", required=True, help="CloudFormation logical resource ID")
@@ -308,7 +316,10 @@ def parse(argv=None):
             p.add_argument("--since", help="UTC date for historical query")
         if name == "repair":
             p.add_argument("--apply", action="store_true", help="Allow writes after typed confirmation")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.cmd == "audit" and args.format == "json" and (args.interactive or args.pager or args.drift_only):
+        parser.error("JSON output cannot be combined with terminal view options")
+    return args
 
 def main(argv=None):
     args = parse(argv)
@@ -321,7 +332,11 @@ def main(argv=None):
                 "IMPORT_COMPLETE").get("StackSummaries", []) if not s.get("ParentId")]
             visited = set()
             report = [entry for stack in targets for entry in audit(aws, stack, visited)]
-            emit(report)
+            if args.format == "json" or (args.format == "auto" and not sys.stdout.isatty()
+                                          and not (args.interactive or args.pager or args.drift_only)):
+                emit(report)
+            else:
+                show_audit(report, args)
             return 2 if any("error" in e or any(r["status"] != "IN_SYNC" for r in e["resources"]) for e in report) else 0
         if args.cmd == "verify":
             result = drift_summary(one_drift(aws, args.stack, args.resource))
