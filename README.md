@@ -2,7 +2,7 @@
 
 Personal, provider-native CLI for auditing CloudFormation drift, investigating SQS queue deletions, and selectively repairing missing dead-letter queues without redeploying the stack.
 
-**Status:** v0.2.0. Audit supports all resource types exposed by CloudFormation; remediation is intentionally limited to SQS DLQ recreation and tag-only discrepancies. Not a general-purpose auto-repair engine.
+**Status:** v0.3.0. Audit supports all resource types exposed by CloudFormation; remediation is intentionally limited to SQS DLQ recreation and tag-only discrepancies. Not a general-purpose auto-repair engine.
 
 ## Install
 
@@ -52,11 +52,42 @@ The explorer requires a compatible interactive terminal (Python curses).
 The pager uses less when it is available, otherwise the report prints normally.
 Set NO_COLOR to disable ANSI colors in the table. Audit exit codes remain unchanged.
 
+## Audit reports
+
+Generate a standalone, human-readable HTML document with no external dependencies,
+or a Markdown document suitable for internal documentation:
+
+```bash
+# One stack, with a named output file
+cfn-drift audit --profile my-profile --region us-east-1 --stack my-stack --report reports/my-stack.html --report-only
+# All non-deleted stacks in this profile and region
+cfn-drift audit --profile my-profile --region us-east-1 --all --report reports/account-audit.html --report-only
+# Automatic timestamped HTML filename, plus the terminal view
+cfn-drift audit --profile my-profile --region us-east-1 --all --report
+# Markdown export
+cfn-drift audit --profile my-profile --region us-east-1 --all --report reports/audit.md --report-only
+```
+
+HTML reports open in any browser and include a print stylesheet (Print / Save as PDF).
+Each document has an executive summary, stack-by-stack status and counts, full logical and physical
+resource inventory (physical IDs when available), reported property paths and difference kinds, and audit errors.
+Even when the terminal view is filtered, the saved report is complete. Resources
+omitted from drift detection are shown as NOT_CHECKED, not IN_SYNC. Stack errors are
+reported alongside partial inventory when available. All non-deleted stacks are
+attempted, including nested stacks; unstable or inaccessible stacks may report errors.
+
+Reports are generated locally, use owner-only file permissions on Unix, and never
+overwrite an existing file. The destination is printed to stderr, so explicit JSON
+and pipelines remain compatible. Add `--report-only` to skip the terminal/JSON view.
+Reports can contain internal identifiers and error messages; keep them private.
+The default reports/ directory is ignored by Git. No actual/expected property values
+are exported. PDF is available through browser printing, not direct CLI export.
+
 ## Audit
 
 - Fresh stack drift detection with bounded polling and recursive audit of nested stacks.
-- All supported resources and states reported, including unsupported/not-checked states.
-- Terminal tables and interactive browser, plus JSON output for scripting; redirect to a protected local report directory if needed.
+- Inventory from list-stack-resources plus fresh drift results; missing results are NOT_CHECKED.
+- Terminal views, JSON output for scripting, and local HTML/Markdown reports.
 - Audit reports omit actual/expected property values by default to avoid exposing secrets.
 - Exit status: 0 for synchronized audit/verification or successful preview; 2 for incomplete/non-synchronized audit or verification; 1 for a command failure.
 
@@ -68,7 +99,7 @@ CloudTrail Event History covers the last 90 days. An explicit CloudTrail CloudWa
 
 ## Repair safety model
 
-- Only SQS resources are writable in v0.2.0.
+- Only SQS resources are writable in v0.3.0.
 - Recreates a deleted DLQ only if an existing same-stack source queue references its original ARN. No source queue, SNS subscription, or ECS service is modified.
 - Retrieves the deployed template and stack parameters/tags. Supported template intrinsics: Ref to known values, Fn::Sub. Unresolved or unsupported expressions fail closed.
 - Uses original queue name, declared attributes and tags. Rechecks queue existence, current account, stable stack state, and resource drift before creation.
@@ -94,7 +125,7 @@ Mocked tests exercise plan-only behavior, safe DLQ selection, state changes, acc
 - Drift-aware CloudFormation change set preview (REVERT_DRIFT), explicit approval after full impact review.
 - Policy/attribute repairs via dedicated allowlisted adapters, SNS and CloudWatch next.
 - S3 historical CloudTrail investigations with bounded date ranges.
-- Structured reports, multi-profile/region inventory, scheduled read-only audits.
+- Multi-profile/region inventory, scheduled read-only audits.
 - Reusable integration interface for deployment systems.
 
 References:

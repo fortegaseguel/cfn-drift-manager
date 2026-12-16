@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 import yaml
 
 from .display import show_audit
+from .reporting import metadata, report_path, write_report
 
 class Failure(Exception):
     pass
@@ -77,16 +78,35 @@ def audit(aws, stack, visited):
     if stack in visited:
         return []
     visited.add(stack)
-    result = []
+    entry = {"stack": stack, "resources": []}
+    inventory = []
+    errors = []
     try:
-        found = [drift_summary(d) for d in wait_drift(aws, stack)]
-        result.append({"stack": stack, "resources": found})
-        for r in resources(aws, stack):
-            if r["ResourceType"] == "AWS::CloudFormation::Stack" and r.get("PhysicalResourceId"):
-                result += audit(aws, r["PhysicalResourceId"], visited)
+        inventory = resources(aws, stack)
     except Failure as exc:
-        result.append({"stack": stack, "error": str(exc)})
+        errors.append("Resource inventory: " + str(exc))
+    found = {}
+    try:
+        found = {d["LogicalResourceId"]: drift_summary(d) for d in wait_drift(aws, stack)}
+    except Failure as exc:
+        errors.append("Drift detection: " + str(exc))
+    # Inventory resources even if CloudFormation omits them from drift detection.
+    for r in inventory:
+        logical = r["LogicalResourceId"]
+        if logical not in found:
+            found[logical] = {"logical_id": logical, "type": r["ResourceType"],
+                              "status": "NOT_CHECKED", "differences": []}
+        if r.get("PhysicalResourceId"):
+            found[logical]["physical_id"] = r["PhysicalResourceId"]
+    entry["resources"] = sorted(found.values(), key=lambda r: r["logical_id"])
+    if errors:
+        entry["error"] = "; ".join(errors)
+    result = [entry]
+    for r in inventory:
+        if r["ResourceType"] == "AWS::CloudFormation::Stack" and r.get("PhysicalResourceId"):
+            result += audit(aws, r["PhysicalResourceId"], visited)
     return result
+
 
 class TemplateLoader(yaml.SafeLoader):
     pass
@@ -308,6 +328,10 @@ def parse(argv=None):
             view.add_argument("--interactive", action="store_true", help="Browse resources with keyboard")
             view.add_argument("--pager", action="store_true", help="Display report in less when available")
             p.add_argument("--drift-only", action="store_true", help="Hide IN_SYNC resources in terminal views")
+            p.add_argument("--report", nargs="?", const="", metavar="FILE",
+                           help="Export full audit to .html or .md (default: reports/timestamped HTML)")
+            p.add_argument("--report-only", action="store_true",
+                           help="Write the report without printing the terminal view or JSON")
         else:
             p.add_argument("--stack", required=True)
             p.add_argument("--resource", required=True, help="CloudFormation logical resource ID")
@@ -319,6 +343,11 @@ def parse(argv=None):
     args = parser.parse_args(argv)
     if args.cmd == "audit" and args.format == "json" and (args.interactive or args.pager or args.drift_only):
         parser.error("JSON output cannot be combined with terminal view options")
+    if args.cmd == "audit" and args.report_only:
+        if args.report is None:
+            parser.error("--report-only requires --report")
+        if args.interactive or args.pager or args.drift_only or args.format != "auto":
+            parser.error("--report-only cannot be combined with terminal or format options")
     return args
 
 def main(argv=None):
@@ -326,18 +355,30 @@ def main(argv=None):
     aws = AWS(args.profile, args.region)
     try:
         if args.cmd == "audit":
-            targets = [args.stack] if args.stack else [
-                s["StackId"] for s in aws.call("cloudformation","list-stacks","--stack-status-filter",
-                "CREATE_COMPLETE","UPDATE_COMPLETE","UPDATE_ROLLBACK_COMPLETE","UPDATE_ROLLBACK_FAILED",
-                "IMPORT_COMPLETE").get("StackSummaries", []) if not s.get("ParentId")]
+            path = report_path(args.report) if args.report is not None else None
+            if path is not None and path.exists():
+                raise Failure("Report already exists: " + str(path))
+            if args.stack:
+                targets = [args.stack]
+            else:
+                stacks = aws.call("cloudformation", "list-stacks").get("StackSummaries", [])
+                # Root stacks first, then nested stacks not reached through a parent.
+                targets = [s["StackId"] for s in sorted(stacks, key=lambda s: bool(s.get("ParentId")))
+                           if s["StackStatus"] != "DELETE_COMPLETE"]
             visited = set()
             report = [entry for stack in targets for entry in audit(aws, stack, visited)]
-            if args.format == "json" or (args.format == "auto" and not sys.stdout.isatty()
-                                          and not (args.interactive or args.pager or args.drift_only)):
-                emit(report)
-            else:
-                show_audit(report, args)
-            return 2 if any("error" in e or any(r["status"] != "IN_SYNC" for r in e["resources"]) for e in report) else 0
+            if path is not None:
+                meta = metadata(args.profile, args.region, args.stack or "All non-deleted stacks in selected region")
+                saved = write_report(path, report, meta)
+                print(f"Audit report written: {saved}", file=sys.stderr)
+            if not args.report_only:
+                if args.format == "json" or (args.format == "auto" and not sys.stdout.isatty()
+                                              and not (args.interactive or args.pager or args.drift_only)):
+                    emit(report)
+                else:
+                    show_audit(report, args)
+            return 2 if not report or any("error" in e or not e.get("resources") or
+                any(r["status"] != "IN_SYNC" for r in e.get("resources", [])) for e in report) else 0
         if args.cmd == "verify":
             result = drift_summary(one_drift(aws, args.stack, args.resource))
             emit(result)
