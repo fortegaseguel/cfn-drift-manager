@@ -2,7 +2,7 @@
 
 Personal, provider-native CLI for auditing CloudFormation drift, investigating SQS queue deletions, and selectively repairing missing dead-letter queues without redeploying the stack.
 
-**Status:** v0.3.2. Audit supports all resource types exposed by CloudFormation; remediation is intentionally limited to SQS DLQ recreation and tag-only discrepancies. Not a general-purpose auto-repair engine.
+**Status:** v0.4.0. Audit supports all resource types exposed by CloudFormation; remediation is intentionally limited to SQS DLQ recreation and tag-only discrepancies. Not a general-purpose auto-repair engine.
 
 ## Install
 
@@ -31,6 +31,42 @@ cfn-drift repair --profile my-profile --region us-east-1 --stack my-stack --reso
 For audit, use `--stack all` to audit all non-deleted stacks in the selected region. The original `--all` flag remains accepted as an alias. To audit a single stack literally named `all`, pass its full stack ARN. Other commands require a specific stack.
 
 All commands require an explicit AWS region. The profile is optional; if omitted the AWS CLI credential chain applies. A repair previews the exact plan by default. The final command permits writes only after typing the account/region/queue name in an interactive terminal. The plan is recalculated immediately before applying it; any discrepancy aborts.
+
+## Local web interface
+
+```bash
+cfn-drift ui --profile my-profile --region us-east-1
+```
+
+Open the printed localhost URL in your browser. The UI binds only to 127.0.0.1
+on a randomly selected port; run locally, do not expose or proxy it. No AWS
+requests are made until you choose an action. Ctrl+C stops the local server.
+
+- **Audit:** enter a stack name, ARN, or `all`; see live stack progress and
+  save a timestamped HTML report locally.
+- **Plan & Repair:** click a status count, then a resource (one matching resource
+  opens directly). The live review requests fresh drift and the original deployed
+  template. It shows the resolved expected value, AWS actual value and original
+  template property. Raw values are displayed only in the live UI, not saved in
+  the static audit. They may contain sensitive data.
+- **Keep template:** previews an existing SQS repair plan. Type the displayed
+  confirmation to apply; the adapter rechecks state before writing. Unsupported
+  resource types or changes require manual remediation.
+- **Keep AWS reality:** generates a new JSON template proposal in the report
+  directory after typed confirmation. Only explicitly declared literal properties
+  matching the expected value exactly are supported. Intrinsics, inherited
+  properties, transforms, deleted resources, and ambiguous changes are refused.
+  Review the candidate in Git and deploy through your regular workflow. It does
+  not overwrite the source template or update CloudFormation automatically.
+- **Verify:** fresh drift detection for an individual resource.
+- **Investigate:** SQS CloudTrail deletion investigation; optional historical
+  Logs Insights queries require a cost acknowledgement.
+
+`--report-dir` sets the local export directory. Alternatively, add `--serve`
+to an audit with an HTML `--report` to open its results in the local UI.
+Static reports have clickable counts and expandable resource details, but
+cannot perform AWS calls. Repair plans expire after five minutes and are
+single-use. The report is an audit snapshot; re-audit after any applied repair.
 
 ## Terminal views
 
@@ -114,7 +150,7 @@ CloudTrail Event History covers the last 90 days. An explicit CloudTrail CloudWa
 
 ## Repair safety model
 
-- Only SQS resources are writable in v0.3.2.
+- Only SQS resources are writable in v0.4.0.
 - Recreates a deleted DLQ only if an existing same-stack source queue references its original ARN. No source queue, SNS subscription, or ECS service is modified.
 - Retrieves the deployed template and stack parameters/tags. Supported template intrinsics: Ref to known values, Fn::Sub. Unresolved or unsupported expressions fail closed.
 - Uses original queue name, declared attributes and tags. Rechecks queue existence, current account, stable stack state, and resource drift before creation.

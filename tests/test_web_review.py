@@ -1,0 +1,117 @@
+import copy
+import json
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+from cfn_drift import cli
+from cfn_drift.reporting import metadata, render_html
+from cfn_drift.review import adopt_candidate, ReviewError, view
+from cfn_drift.web_review import ReviewSession
+
+DRIFT = {
+    "ResourceType": "AWS::SQS::Queue", "StackResourceDriftStatus": "MODIFIED",
+    "ExpectedProperties": '{"VisibilityTimeout":30}', "ActualProperties": '{"VisibilityTimeout":60}',
+    "PropertyDifferences": [{"PropertyPath": "/VisibilityTimeout", "DifferenceType": "NOT_EQUAL",
+                             "ExpectedValue": "30", "ActualValue": "60"}],
+}
+TEMPLATE = {"Resources": {"Queue": {"Type": "AWS::SQS::Queue", "Properties": {"VisibilityTimeout": 30}}}}
+REPORT = [{"stack": "demo", "resources": [
+    {"logical_id": "Queue", "type": "AWS::SQS::Queue", "status": "MODIFIED",
+     "differences": [{"path": "/VisibilityTimeout", "kind": "NOT_EQUAL"}]},
+    {"logical_id": "Other", "type": "AWS::SQS::Queue", "status": "IN_SYNC", "differences": []}
+]}]
+
+
+class ReviewTests(unittest.TestCase):
+    def session(self, tmp):
+        return ReviewSession(Mock(profile="test", region="us-east-1"), REPORT,
+                             metadata("test", "us-east-1", "demo"), tmp, cli)
+
+    def test_links_and_static_redaction(self):
+        html = render_html(REPORT, metadata("test", "us-east-1", "demo"))
+        self.assertIn("Drifted / Modified", html)
+        self.assertIn('href="#resource-0-0">1</a>', html)
+        self.assertIn('id="resource-0-0"', html)
+        self.assertNotIn("Review live differences", html)
+        self.assertNotIn("ExpectedValue", html)
+        more = copy.deepcopy(REPORT)
+        more[0]["resources"].append(copy.deepcopy(more[0]["resources"][0]))
+        self.assertIn('href="#group-0-modified">2</a>', render_html(more, metadata("test","us-east-1","demo")))
+
+    def test_three_way(self):
+        item = view(DRIFT, TEMPLATE["Resources"]["Queue"])["differences"][0]
+        self.assertEqual((item["template"], item["expected"], item["actual"]), (30, "30", "60"))
+
+    def test_literal_adopt(self):
+        candidate, changes = adopt_candidate(DRIFT, TEMPLATE, "Queue")
+        self.assertEqual(candidate["Resources"]["Queue"]["Properties"]["VisibilityTimeout"], 60)
+        self.assertEqual(TEMPLATE["Resources"]["Queue"]["Properties"]["VisibilityTimeout"], 30)
+        self.assertEqual(changes[0]["before"], 30)
+        intrinsic = copy.deepcopy(TEMPLATE)
+        intrinsic["Resources"]["Queue"]["Properties"]["VisibilityTimeout"] = {"Ref": "Timeout"}
+        with self.assertRaises(ReviewError):
+            adopt_candidate(DRIFT, intrinsic, "Queue")
+        with self.assertRaises(ReviewError):
+            adopt_candidate({**DRIFT, "StackResourceDriftStatus": "DELETED"}, TEMPLATE, "Queue")
+
+    def test_confirm_and_save_candidate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = self.session(tmp)
+            with patch.object(s, "fresh", return_value=(DRIFT,TEMPLATE,TEMPLATE["Resources"]["Queue"])):
+                req = {"key": "0:0", "revision": s.revision}
+                plan = s.dispatch("plan", {**req,"direction":"adopt"})
+                self.assertEqual(list(Path(tmp).iterdir()), [])
+                result = s.dispatch("apply", {**req,"plan":plan["id"],"confirmation":plan["confirmation"]})
+                file = Path(result["result"]["path"])
+                self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(json.loads(file.read_text())["Resources"]["Queue"]["Properties"]["VisibilityTimeout"],60)
+                with self.assertRaises(ReviewError):
+                    s.dispatch("apply", {**req,"plan":plan["id"],"confirmation":plan["confirmation"]})
+
+    def test_keep_no_write_without_confirmation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = self.session(tmp)
+            req = {"key":"0:0","revision":s.revision}
+            with patch.object(cli,"build_plan",return_value={"action":"tag"}), patch.object(cli,"apply_plan",return_value={"status":"IN_SYNC"}) as apply:
+                plan = s.dispatch("plan",{**req,"direction":"keep"})
+                apply.assert_not_called()
+                with self.assertRaises(ReviewError):
+                    s.dispatch("apply",{**req,"plan":plan["id"],"confirmation":"wrong"})
+                apply.assert_not_called()
+                plan = s.dispatch("plan",{**req,"direction":"keep"})
+                s.dispatch("apply",{**req,"plan":plan["id"],"confirmation":plan["confirmation"]})
+                apply.assert_called_once()
+
+    def test_stale_revision_and_audit_job(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = self.session(tmp)
+            req = {"key":"0:0","revision":s.revision}
+            page = s.page()
+            for text in ("Run audit", "Plan &amp; Repair", "Verify resource", "Investigate deletion", "Review live differences"):
+                self.assertIn(text,page)
+            with patch.object(cli,"audit",return_value=REPORT):
+                s.dispatch("audit",{"stack":"demo"})
+                for _ in range(100):
+                    if not s.running:
+                        break
+                    time.sleep(.01)
+                self.assertFalse(s.running)
+                self.assertIsNone(s.audit_error)
+                self.assertTrue(Path(s.last_report).exists())
+            with self.assertRaises(ReviewError):
+                s.dispatch("review",req)
+            self.assertNotEqual(s.revision,req["revision"])
+
+    def test_no_unapproved_historical_query(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = self.session(tmp)
+            with patch.object(cli,"investigate") as investigate:
+                with self.assertRaises(ReviewError):
+                    s.dispatch("investigate",{"stack":"demo","logical":"Queue","log_group":"logs","since":"2026-01-01"})
+                investigate.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

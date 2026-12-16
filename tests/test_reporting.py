@@ -33,7 +33,7 @@ class ReportTests(unittest.TestCase):
             for item in ("Healthy", "example-queue", "Changed", "Missing", "Unchecked", "/Tags/0/Value",
                          "NOT_EQUAL", "AUDIT_ERROR", "DRIFTED", "Access denied"):
                 self.assertIn(item.replace("_", "\\_") if result.startswith("#") and item == "NOT_EQUAL" else item, result)
-            self.assertNotIn("<script>", result)
+            self.assertNotIn("<script>alert(1)</script>", result)
 
     def test_escaping(self):
         html = render_html(REPORT, META)

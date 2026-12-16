@@ -1,0 +1,378 @@
+"""Local-only, explicit-confirmation review server. No remote listener."""
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import hmac
+import io
+import threading
+import json
+import re
+import secrets
+import sys
+import time
+from pathlib import Path
+
+from .reporting import render_html, NAV_SCRIPT, metadata, write_report, report_path, html_escape
+from .progress import AuditProgress
+from .review import ReviewError, snapshot, view, adopt_candidate, save_candidate, canonical
+
+SCRIPT = """
+const token=document.querySelector('meta[name="review-token"]').content;
+const revision=document.querySelector('meta[name="review-revision"]').content;
+const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
+const fmt=v=>v===null||v===undefined?'(not reported)':typeof v==='string'?v:JSON.stringify(v,null,2);
+async function api(action,key,extra={}){
+  const response=await fetch('/api/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-Review-Token':token},body:JSON.stringify({key,revision,...extra})});
+  const result=await response.json();
+  if(!response.ok)throw Error(result.error||'Request failed');
+  return result;
+}
+function diff(panel, label, before, after){
+  panel.append(el('div',label,'diffpath'));
+  const grid=el('div',undefined,'diffgrid');
+  grid.append(el('pre','− Stack expected\\n'+fmt(before),'before'),el('pre','+ AWS actual\\n'+fmt(after),'after'));
+  panel.append(grid);
+}
+function actionButton(label, fn){
+  const b=el('button',label);b.type='button';b.addEventListener('click',fn);return b;
+}
+async function review(button){
+  const key=button.dataset.resource,panel=button.nextElementSibling;
+  button.disabled=true;panel.replaceChildren(el('p','Refreshing resource from AWS…'));
+  try{
+    const data=await api('review',key);
+    panel.replaceChildren(el('p','Live status: '+data.status+' · '+data.type));
+    for(const d of data.differences){
+      diff(panel,d.kind+' · '+d.path,d.expected,d.actual);
+      if(d.template_present){
+        const source=el('details');source.append(el('summary','Original template · '+d.template_property),el('pre',fmt(d.template)));panel.append(source);
+      }
+    }
+    if(!data.differences.length)panel.append(el('p','No property differences returned by the current detection.'));
+    if(data.original_resource){
+      const source=el('details');source.append(el('summary','Original deployed resource definition'),el('pre',fmt(data.original_resource)));panel.append(source);
+    }
+    if(['MODIFIED','DELETED'].includes(data.status)){
+      const actions=el('div'),preview=el('div');
+      actions.append(actionButton('Keep template · plan AWS repair',()=>prepare('keep',key,preview)),
+                     actionButton('Keep AWS reality · propose template',()=>prepare('adopt',key,preview)));
+      panel.append(actions,preview);
+    }
+  }catch(e){panel.replaceChildren(el('p',e.message,'error'));}
+  finally{button.disabled=false;}
+}
+async function prepare(direction,key,panel){
+  panel.replaceChildren(el('p','Preparing fresh plan…'));
+  try{
+    const p=await api('plan',key,{direction});
+    panel.replaceChildren(el('h4',p.title),el('p',p.note),el('pre',fmt(p.preview)));
+    const input=el('input');input.placeholder=p.confirmation;input.setAttribute('aria-label','Type confirmation');
+    const confirm=actionButton(direction==='keep'?'Apply to AWS':'Save candidate template',async()=>{
+      if(input.value!==p.confirmation)return;
+      confirm.disabled=true;
+      try{
+        const result=await api('apply',key,{plan:p.id,confirmation:input.value});
+        panel.replaceChildren(el('p',result.message),el('pre',fmt(result.result)));
+      }catch(e){panel.replaceChildren(el('p',e.message+' — Prepare a new plan before retrying.','error'));}
+    });
+    confirm.disabled=true;input.addEventListener('input',()=>confirm.disabled=input.value!==p.confirmation);
+    panel.append(el('p','Type '+p.confirmation+' to confirm:'),input,confirm);
+  }catch(e){panel.replaceChildren(el('p',e.message,'error'));}
+}
+document.querySelectorAll('button.review').forEach(b=>b.addEventListener('click',()=>review(b)));
+function maybeReview(item){
+  if(!item||!['MODIFIED','DELETED'].includes(item.dataset.status))return;
+  const b=item.querySelector('button.review');
+  if(b&&!b.disabled&&!b.nextElementSibling.hasChildNodes())review(b);
+}
+window.addEventListener('hashchange',()=>maybeReview(document.getElementById(location.hash.slice(1))));
+document.querySelectorAll('details.resource > summary').forEach(s=>s.addEventListener('click',()=>{if(!s.parentElement.open)maybeReview(s.parentElement);}));
+const tabLinks=[...document.querySelectorAll('nav [data-tab]')];
+function selectTab(tab){
+  for(const link of tabLinks){if(link.dataset.tab===tab)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');}
+  document.getElementById('audit-menu').hidden=tab!=='audit';
+  document.getElementById('verify-menu').hidden=tab!=='verify';
+  document.getElementById('investigate-menu').hidden=tab!=='investigate';
+  document.getElementById('audit-results').hidden=!['audit','repair'].includes(tab);
+}
+tabLinks.forEach(link=>link.addEventListener('click',()=>selectTab(link.dataset.tab)));
+const hash=location.hash;
+selectTab(hash==='#verify-menu'?'verify':hash==='#investigate-menu'?'investigate':hash==='#overview'?'repair':'audit');
+maybeReview(document.getElementById(hash.slice(1)));
+const auditButton=document.getElementById('run-audit'), auditStatus=document.getElementById('audit-status'), auditBar=document.getElementById('audit-bar');
+const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function watchAudit(){
+  auditButton.disabled=true;
+  try{
+    while(true){
+      const s=await api('status',null);
+      auditStatus.textContent=s.message;
+      auditBar.hidden=false;if(s.total){auditBar.max=s.total;auditBar.value=s.completed;}else{auditBar.removeAttribute('value');}
+      if(!s.running){if(s.error)throw Error(s.error);location.reload();return;}
+      await delay(1000);
+    }
+  }catch(e){auditStatus.textContent=e.message;auditButton.disabled=false;}
+}
+auditButton.addEventListener('click',async()=>{
+  auditButton.disabled=true;
+  try{
+    await api('audit',null,{stack:document.getElementById('audit-stack').value.trim()});
+    await watchAudit();
+  }catch(e){auditStatus.textContent=e.message;auditButton.disabled=false;}
+});
+if(document.body.dataset.running==='true')watchAudit();
+for(const action of ['verify','investigate']){
+  const button=document.getElementById('run-'+action), output=document.getElementById(action+'-result');
+  button.addEventListener('click',async()=>{
+    button.disabled=true;output.textContent='Working…';
+    try{
+      const extra={stack:document.getElementById(action+'-stack').value.trim(),logical:document.getElementById(action+'-resource').value.trim()};
+      if(action==='investigate'){
+        extra.log_group=document.getElementById('log-group').value.trim();
+        extra.since=document.getElementById('since').value;extra.accept_cost=document.getElementById('accept-cost').checked;
+        if(extra.log_group&&!document.getElementById('accept-cost').checked)throw Error('Confirm possible Logs Insights charges first.');
+      }
+      output.textContent=fmt(await api(action,null,extra));
+    }catch(e){output.textContent=e.message;}finally{button.disabled=false;}
+  });
+}
+"""
+
+
+class ReviewSession:
+    def __init__(self, aws, report, meta, directory, cli):
+        self.aws, self.report, self.meta, self.directory, self.cli = aws, report, meta, directory, cli
+        self.token = secrets.token_urlsafe(32)
+        self.nonce = secrets.token_urlsafe(24)
+        self.plans = {}
+        self.revision = secrets.token_urlsafe(12)
+        self.running = False
+        self.audit_error = None
+        self.last_report = None
+        self.progress = None
+
+    @staticmethod
+    def validate_stack(stack):
+        if not isinstance(stack, str) or not re.fullmatch(r"(?:[A-Za-z][A-Za-z0-9-]*|arn:[A-Za-z0-9:_/-]+)", stack) or len(stack) > 1024:
+            raise ReviewError("Enter a valid stack name or ARN")
+        return stack
+
+    def audit_job(self, stack):
+        self.progress = AuditProgress(io.StringIO(), False)
+        try:
+            progress = self.progress
+            if stack == "all":
+                stacks = self.aws.call("cloudformation", "list-stacks").get("StackSummaries", [])
+                targets = [s["StackId"] for s in sorted(stacks, key=lambda s: bool(s.get("ParentId")))
+                           if s["StackStatus"] != "DELETE_COMPLETE"]
+            else:
+                targets = [stack]
+            progress.discover(targets)
+            visited = set()
+            report = [entry for target in targets for entry in self.cli.audit(self.aws, target, visited, progress)]
+            progress.stage("Writing report")
+            meta = metadata(self.aws.profile, self.aws.region, stack if stack != "all" else "All non-deleted stacks in selected region")
+            path = Path(self.directory) / report_path("").name
+            saved = write_report(path, report, meta)
+            self.report, self.meta, self.last_report = report, meta, str(saved)
+            self.revision = secrets.token_urlsafe(12)
+        except Exception as exc:
+            self.audit_error = str(exc)
+        finally:
+            self.running = False
+
+    def job_status(self):
+        progress = self.progress
+        message = "Discovering stacks"
+        total = completed = 0
+        if progress:
+            with progress.lock:
+                message = progress._line()
+                total, completed = len(progress.known), len(progress.completed)
+        if not self.running:
+            message = self.audit_error or self.last_report or "Ready"
+        return {"running": self.running, "message": message, "error": self.audit_error, "total": total, "completed": completed}
+
+
+    def resource(self, key):
+        if not isinstance(key, str) or not re.fullmatch(r"\d{1,6}:\d{1,6}", key):
+            raise ReviewError("Invalid resource")
+        i, j = map(int, key.split(":"))
+        try:
+            entry = self.report[i]
+            resource = entry["resources"][j]
+        except (KeyError, IndexError):
+            raise ReviewError("Resource not in this audit")
+        return entry["stack"], resource["logical_id"]
+
+    def fresh(self, key):
+        stack, logical = self.resource(key)
+        return snapshot(self.aws, stack, logical, self.cli.TemplateLoader, self.cli.one_drift)
+
+    def prepare(self, key, direction):
+        stack, logical = self.resource(key)
+        if direction == "keep":
+            plan = self.cli.build_plan(self.aws, stack, logical)
+            if plan["action"] == "none":
+                raise ReviewError("Resource already in sync")
+            return plan, plan, "Restore AWS to template", "Only supported SQS adapters can apply changes. State is rechecked before writing.", f"APPLY {logical}"
+        if direction == "adopt":
+            drift, template, _ = self.fresh(key)
+            candidate, changes = adopt_candidate(drift, template, logical)
+            # Fingerprint includes both original and proposed template to detect any change.
+            payload = {"original": template, "candidate": candidate, "changes": changes}
+            return payload, changes, "Adopt AWS reality", "Saves a NEW JSON template candidate locally. Does not deploy or edit your source repository.", f"SAVE {logical}"
+        raise ReviewError("Invalid action")
+
+    def dispatch(self, action, data):
+        if action == "status":
+            return self.job_status()
+        if self.running:
+            raise ReviewError("Audit is running; wait before starting another action")
+        if action == "audit":
+            stack = self.validate_stack(data.get("stack"))
+            self.plans.clear()
+            self.running, self.audit_error, self.progress = True, None, None
+            threading.Thread(target=self.audit_job, args=(stack,), daemon=True).start()
+            return {"running": True}
+        if action in ("verify", "investigate"):
+            stack = self.validate_stack(data.get("stack"))
+            logical = data.get("logical")
+            if not isinstance(logical, str) or not re.fullmatch(r"[A-Za-z0-9]{1,255}", logical):
+                raise ReviewError("Enter a valid logical resource ID")
+            if action == "verify":
+                return self.cli.drift_summary(self.cli.one_drift(self.aws, stack, logical))
+            group, since = data.get("log_group"), data.get("since")
+            if group and data.get("accept_cost") is not True:
+                raise ReviewError("Confirm possible Logs Insights charges")
+            if group and (not isinstance(group, str) or not re.fullmatch(r"[A-Za-z0-9_./#-]{1,512}", group)
+                          or not isinstance(since, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", since)):
+                raise ReviewError("Enter a valid log group and UTC start date")
+            return self.cli.investigate(self.aws, stack, logical, group or None, since or None)
+        if data.get("revision") != self.revision:
+            raise ReviewError("Audit changed; reload the page before reviewing or applying")
+        key = data.get("key")
+        self.resource(key)
+        if action == "review":
+            drift, _, resource = self.fresh(key)
+            return view(drift, resource)
+        if action == "plan":
+            direction = data.get("direction")
+            payload, preview, title, note, confirmation = self.prepare(key, direction)
+            # Only one outstanding plan per session; a new preview invalidates the previous one.
+            self.plans.clear()
+            identifier = secrets.token_urlsafe(24)
+            self.plans[identifier] = (key, direction, payload, confirmation, time.monotonic())
+            return {"id": identifier, "preview": preview, "title": title, "note": note, "confirmation": confirmation}
+        if action == "apply":
+            plan_id = data.get("plan")
+            if not isinstance(plan_id, str):
+                raise ReviewError("Invalid plan")
+            saved = self.plans.pop(plan_id, None)
+            if not saved:
+                raise ReviewError("Plan expired or already used; prepare a new plan")
+            saved_key, direction, payload, confirmation, created = saved
+            if saved_key != key or data.get("confirmation") != confirmation or time.monotonic()-created > 300:
+                raise ReviewError("Confirmation mismatch or plan expired")
+            if direction == "keep":
+                result = self.cli.apply_plan(self.aws, payload)
+                return {"message": "Repair attempted; verification result below.", "result": result}
+            fresh, _, _, _, _ = self.prepare(key, direction)
+            if canonical(fresh) != canonical(payload):
+                raise ReviewError("State changed since preview; prepare a new plan")
+            _, logical = self.resource(key)
+            if not re.fullmatch(r"[A-Za-z0-9]+", logical):
+                raise ReviewError("Invalid logical resource ID")
+            path = save_candidate(payload["candidate"], logical, self.directory)
+            return {"message": "Candidate saved locally. Review and deploy through your normal CloudFormation workflow.", "result": {"path": path}}
+        raise ReviewError("Unknown action")
+
+    def page(self):
+        html = render_html(self.report, self.meta, live=True)
+        html = html.replace("</head>", f'<meta name="review-token" content="{self.token}">'
+                            f'<meta name="review-revision" content="{self.revision}"></head>', 1)
+        menu = """
+<nav class="card"><a data-tab="audit" href="#audit-menu">Audit</a> · <a data-tab="repair" href="#overview">Plan &amp; Repair</a> ·
+<a data-tab="verify" href="#verify-menu">Verify</a> · <a data-tab="investigate" href="#investigate-menu">Investigate</a></nav>
+<section class="card" id="audit-menu"><h2>Audit</h2>
+<label>Stack name, ARN or all <input id="audit-stack" value="all"></label>
+<button type="button" id="run-audit">Run audit</button>
+<progress id="audit-bar" aria-label="Audit progress" hidden></progress>
+<p id="audit-status" aria-live="polite"></p>
+<p class="muted">Select a count or resource in the inventory to review fresh differences, plan a repair, or save a template proposal.</p>
+<p class="muted">Live values and generated proposals may contain sensitive configuration. Keep them local.</p>
+</section>
+<section class="card" id="verify-menu"><h2>Verify resource</h2>
+<label>Stack <input id="verify-stack"></label> <label>Logical ID <input id="verify-resource"></label>
+<button type="button" id="run-verify">Verify</button><pre id="verify-result" class="result"></pre></section>
+<section class="card" id="investigate-menu"><h2>Investigate deletion</h2>
+<label>Stack <input id="investigate-stack"></label> <label>Logical ID <input id="investigate-resource"></label>
+<p class="muted">SQS only. CloudTrail Event History covers the last 90 days. Optional historical Logs Insights queries may incur charges.</p>
+<label>CloudWatch log group (optional) <input id="log-group"></label> <label>UTC date <input id="since" type="date"></label>
+<label><input type="checkbox" id="accept-cost"> Accept possible Logs Insights charges</label>
+<button type="button" id="run-investigate">Investigate</button><pre id="investigate-result" class="result"></pre></section>
+"""
+        if self.last_report:
+            menu += f'<p class="muted">Latest report: <code>{html_escape(self.last_report)}</code></p>'
+        html = html.replace("</header>", "</header>"+menu+'<div id="audit-results">', 1)
+        html = html.replace("</main>", "</div></main>", 1)
+        html = html.replace("<body>", f'<body data-running="{str(self.running).lower()}">', 1)
+        return html.replace("</body>", f'<script nonce="{self.nonce}">{NAV_SCRIPT}\n{SCRIPT}</script></body>', 1)
+
+
+def serve(aws, report, meta, directory, cli):
+    session = ReviewSession(aws, report, meta, Path(directory), cli)
+
+    class Handler(BaseHTTPRequestHandler):
+        def setup(self):
+            super().setup()
+            self.connection.settimeout(15)
+
+        def log_message(self, *_):
+            pass
+
+        def reply(self, code, data, kind="application/json"):
+            body = (json.dumps(data, ensure_ascii=False, default=str) if kind == "application/json" else data).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", kind + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Security-Policy", f"default-src 'none'; script-src 'nonce-{session.nonce}'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.headers.get("Host") != host or self.path != "/":
+                self.reply(404, {"error": "Not found"})
+                return
+            self.reply(200, session.page(), "text/html")
+
+        def do_POST(self):
+            if (self.headers.get("Host") != host or self.headers.get("Origin") != "http://" + host
+                or not hmac.compare_digest(self.headers.get("X-Review-Token", ""), session.token)):
+                self.reply(403, {"error": "Invalid local review session"})
+                return
+            if self.path not in ("/api/review", "/api/plan", "/api/apply", "/api/audit", "/api/status", "/api/verify", "/api/investigate"):
+                self.reply(404, {"error": "Not found"})
+                return
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 16384 or self.headers.get("Content-Type") != "application/json":
+                    raise ReviewError("Invalid request")
+                data = json.loads(self.rfile.read(size))
+                if not isinstance(data, dict):
+                    raise ReviewError("Invalid request")
+                result = session.dispatch(self.path.split("/")[-1], data)
+                self.reply(200, result)
+            except (ReviewError, cli.Failure, ValueError, KeyError, TypeError, OSError) as exc:
+                self.reply(400, {"error": str(exc)})
+            except Exception:
+                self.reply(500, {"error": "Unexpected review error; no automatic retry"})
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        host = f"127.0.0.1:{server.server_port}"
+        print(f"Interactive audit: http://{host}/ (Ctrl+C to stop)", file=sys.stderr, flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            print("Review server stopped.", file=sys.stderr)

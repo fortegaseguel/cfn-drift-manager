@@ -71,12 +71,58 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}.badge{font-siz
 .badge.ok{background:#e4f3eb;color:#16643e}.badge.warn{background:#fff1cd;color:#855900}.badge.bad{background:#fce7e6;color:#a12825}
 a{color:#155c8e;text-decoration:underline;text-underline-offset:2px}code{font-family:ui-monospace,monospace;font-size:12px;overflow-wrap:anywhere}
 ul.diff{margin:0;padding-left:18px}ul.diff li{margin:0 0 3px}.muted{color:#596b7d;font-size:13px}.error{border-left:4px solid #b33c3a;padding:8px 12px;background:#fff0ef;overflow-wrap:anywhere}
+.group{margin:14px 0;scroll-margin-top:16px}.group h4{margin:10px 0;color:#324d68}
+details.resource{border:1px solid #dbe3ea;border-radius:6px;margin:7px 0;padding:10px 12px;scroll-margin-top:12px}
+details.resource summary{cursor:pointer;display:flex;justify-content:space-between;gap:12px;align-items:center}
+details.resource summary small{display:block;color:#526478;font-weight:400}.index summary{cursor:pointer;font-weight:600}
+.resource:target,.group:target,.index:target{outline:3px solid #c3d8ed}.metric a{text-decoration:none}
+button{font:inherit;cursor:pointer;background:#fff;color:#153657;border:1px solid #9cb2c5;border-radius:5px;padding:7px 12px;margin:8px 8px 4px 0}
+button:hover{background:#eaf0f6}button:disabled{opacity:.55;cursor:wait}
+.review-panel pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f7fa;padding:10px;font-size:12px}
+.diffgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}.diffgrid pre{margin:0}.diffgrid .before{background:#fce7e6}.diffgrid .after{background:#e4f3eb}.diffpath{font-weight:700;margin-top:14px}
+input{font:inherit;padding:8px;border:1px solid #9cb2c5;border-radius:5px;max-width:100%}
+progress{width:100%;height:14px;accent-color:#31587a}.result{white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f7fa;padding:10px}nav a{margin:0 8px;font-weight:600}nav a[aria-current="page"]{color:#153657;text-decoration:none;border-bottom:2px solid #153657;padding-bottom:4px}section label{display:inline-block;margin:5px 12px 5px 0}
+@media(max-width:720px){.diffgrid{grid-template-columns:1fr}}
 footer{border-top:1px solid #cad7e3;margin-top:25px;padding-top:10px;color:#526478;font-size:12px}
 @media(max-width:680px){main{padding:18px 12px}.card{padding:12px}h1{font-size:24px}th,td{padding:7px}.metrics{grid-template-columns:repeat(2,1fr)}}
 @page{size:A4 landscape;margin:14mm}@media print{:root{background:white;font-size:11px}main{padding:0;max-width:none}.card{padding:8px;border:0;border-radius:0}.metrics{gap:5px;grid-template-columns:repeat(5,1fr)}.metric{padding:8px}.metric strong{font-size:20px}h1{font-size:24px}h2{font-size:18px;margin-top:18px}h3{break-after:avoid}table{font-size:10px}th,td{padding:6px}thead{display:table-header-group}tr{break-inside:avoid}a{color:inherit;text-decoration:none}.table-wrap{overflow:visible}print-color-adjust:exact}
 """
 
-def render_html(report, meta):
+NAV_SCRIPT = """
+function openTarget(){
+  const item=document.getElementById(location.hash.slice(1));
+  if(!item)return;
+  if(item.tagName==='DETAILS')item.open=true;
+  let parent=item.parentElement;
+  while(parent){if(parent.tagName==='DETAILS')parent.open=true;parent=parent.parentElement;}
+  item.scrollIntoView({block:'start'});
+}
+window.addEventListener('hashchange',openTarget);
+window.addEventListener('DOMContentLoaded',openTarget);
+let printClosed=[];
+window.addEventListener('beforeprint',()=>{printClosed=[...document.querySelectorAll('details:not([open])')];printClosed.forEach(d=>d.open=true);});
+window.addEventListener('afterprint',()=>{printClosed.forEach(d=>d.open=false);printClosed=[];});
+"""
+
+
+def group_key(resource):
+    return {"IN_SYNC": "in_sync", "MODIFIED": "modified", "DELETED": "deleted"}.get(resource["status"], "other")
+
+
+GROUPS = (("in_sync", "In sync"), ("modified", "Drifted / Modified"),
+          ("deleted", "Deleted"), ("other", "Other"))
+
+
+def group_target(index, key, resources):
+    matches = [j for j, r in enumerate(resources) if group_key(r) == key]
+    return f"resource-{index}-{matches[0]}" if len(matches) == 1 else f"group-{index}-{key}"
+
+
+def count_link(value, target):
+    return f'<a href="#{target}">{value}</a>' if value else "0"
+
+
+def render_html(report, meta, live=False):
     c = inventory(report)
     out = ['<!doctype html><html lang="en"><head><meta charset="utf-8">',
            '<meta name="viewport" content="width=device-width,initial-scale=1">',
@@ -86,25 +132,40 @@ def render_html(report, meta):
         out.append(f'<span><b>{label}:</b> {html_escape(meta[key])}</span>')
     out.append('</div></header><h2>Executive summary</h2><div class="metrics">')
     metrics = (("Stacks",c["stacks"],""),("Resources",c["total"],""),
-               ("In sync",c["in_sync"],"ok"),("Modified",c["modified"],"warn"),
+               ("In sync",c["in_sync"],"ok"),("Drifted / Modified",c["modified"],"warn"),
                ("Deleted",c["deleted"],"bad"),("Not verified / other",c["other"],""),
                ("Stack errors",c["stack_errors"],"bad"))
+    metric_targets = {"Stacks": "overview", "Resources": "resource-inventory", "In sync": "index-in_sync",
+                      "Drifted / Modified": "index-modified", "Deleted": "index-deleted",
+                      "Not verified / other": "index-other", "Stack errors": "index-errors"}
     for label,value,style in metrics:
-        out.append(f'<div class="metric {style}"><small>{label}</small><strong>{value}</strong></div>')
+        out.append(f'<div class="metric {style}"><small>{label}</small><strong>'
+                   f'{count_link(value, metric_targets[label])}</strong></div>')
     out.append('</div>')
     out.append(f'<p><b>Stack results:</b> {c["stacks_synced"]} synchronized · {c["stacks_drifted"]} drifted · '
                f'{c["stacks_review"]} require review · {c["stack_errors"]} audit errors.</p>')
     if not report:
-        out.append('<p class="error">No stacks were returned. No compliance conclusion can be made.</p>')
+        out.append('<p class="muted">Run an audit to populate this inventory.</p>' if live and meta.get('scope') == 'No audit yet' else '<p class="error">No stacks were returned. No compliance conclusion can be made.</p>')
     out.append('<p class="muted">'+html_escape(NOTICE)+'</p>')
-    out.append('<h2>Stack overview</h2><div class="card table-wrap"><table><thead><tr><th>Stack</th><th>Status</th>'
-               '<th class="num">Resources</th><th class="num">In sync</th><th class="num">Modified</th>'
+    out.append('<h2 id="overview">Stack overview</h2><div class="card table-wrap"><table><thead><tr><th>Stack</th><th>Status</th>'
+               '<th class="num">Resources</th><th class="num">In sync</th><th class="num">Drifted / Modified</th>'
                '<th class="num">Deleted</th><th class="num">Other</th></tr></thead><tbody>')
     for i,entry in enumerate(report):
         s=counts(entry.get("resources",[]))
         out.append(f'<tr><td><a href="#stack-{i}">{html_escape(stack_name(entry["stack"]))}</a></td><td>{badge(stack_status(entry))}</td>'
-                   + ''.join(f'<td class="num">{s[k]}</td>' for k in ("total","in_sync","modified","deleted","other"))+'</tr>')
-    out.append('</tbody></table></div><h2>Resource inventory</h2>')
+                   + f'<td class="num">{count_link(s["total"], f"stack-{i}")}</td>'
+                   + ''.join(f'<td class="num">{count_link(s[k], group_target(i, k, entry.get("resources", [])))}</td>'
+                             for k, _ in GROUPS) + '</tr>')
+    out.append('</tbody></table></div><h2>Findings by status</h2>')
+    for key, label in GROUPS + (("errors", "Stack errors"),):
+        out.append(f'<details class="card index" id="index-{key}"><summary>{label}</summary><ul>')
+        for i, entry in enumerate(report):
+            n = int(bool(entry.get("error"))) if key == "errors" else counts(entry.get("resources", []))[key]
+            target = f"stack-{i}" if key == "errors" else group_target(i, key, entry.get("resources", []))
+            if n:
+                out.append(f'<li><a href="#{target}">{html_escape(stack_name(entry["stack"]))} ({n})</a></li>')
+        out.append('</ul></details>')
+    out.append('<h2 id="resource-inventory">Resource inventory</h2>')
     for i,entry in enumerate(report):
         out.append(f'<section class="card" id="stack-{i}"><h3>{html_escape(stack_name(entry["stack"]))} '
                    f'{badge(stack_status(entry))}</h3>')
@@ -112,20 +173,38 @@ def render_html(report, meta):
             out.append(f'<p class="muted"><code>{html_escape(entry["stack"])}</code></p>')
         if entry.get("error"):
             out.append(f'<p class="error">Audit error: {html_escape(entry["error"])}</p>')
-        out.append('<div class="table-wrap"><table><thead><tr><th>Resource identifiers</th><th>Resource type</th>'
-                   '<th>Drift status</th><th>Reported differences</th></tr></thead><tbody>')
-        for r in entry.get("resources",[]):
-            diffs=r.get("differences",[])
-            detail=('<ul class="diff">'+''.join(f'<li><b>{html_escape(d.get("kind",""))}</b> '
-                    f'<code>{html_escape(d.get("path",""))}</code></li>' for d in diffs)+'</ul>') if diffs else '—'
-            physical = (f'<div class="muted"><code>{html_escape(r["physical_id"])}</code></div>'
-                        if r.get("physical_id") else "")
-            out.append(f'<tr><td><code>{html_escape(r["logical_id"])}</code>{physical}</td><td>{html_escape(r["type"])}</td>'
-                       f'<td>{badge(r["status"])}</td><td>{detail}</td></tr>')
-        if not entry.get("resources"):
-            out.append('<tr><td colspan="4">No resources inventoried.</td></tr>')
-        out.append('</tbody></table></div></section>')
-    out.append('<footer>Generated locally by CFN Drift Manager · Read-only audit report · No resource configuration changes applied.</footer></main></body></html>')
+        resources = entry.get("resources", [])
+        for key, label in GROUPS:
+            members = [(j, r) for j, r in enumerate(resources) if group_key(r) == key]
+            if not members:
+                continue
+            out.append(f'<div class="group" id="group-{i}-{key}"><h4>{label} ({len(members)})</h4>')
+            for j, r in members:
+                rid = f"resource-{i}-{j}"
+                out.append(f'<details class="resource" id="{rid}" data-status="{html_escape(r["status"])}"><summary>'
+                           f'<span><code>{html_escape(r["logical_id"])}</code> '
+                           f'<small>{html_escape(r["type"])}</small></span>{badge(r["status"])}</summary>')
+                if r.get("physical_id"):
+                    out.append(f'<p class="muted"><code>{html_escape(r["physical_id"])}</code></p>')
+                diffs = r.get("differences", [])
+                if diffs:
+                    out.append('<ul class="diff">' + ''.join(
+                        f'<li><b>{html_escape(d.get("kind",""))}</b> <code>{html_escape(d.get("path",""))}</code></li>'
+                        for d in diffs) + '</ul>')
+                else:
+                    out.append('<p class="muted">No property differences reported.</p>')
+                if live:
+                    out.append(f'<button type="button" class="review" data-resource="{i}:{j}">Review live differences</button>'
+                               '<div class="review-panel" aria-live="polite"></div>')
+                out.append(f'<p><a href="#overview">Back to stack overview</a></p></details>')
+            out.append('</div>')
+        if not resources:
+            out.append('<p>No resources inventoried.</p>')
+        out.append('</section>')
+    out.append('<footer>Generated locally by CFN Drift Manager · Audit snapshot. Live reviews recheck AWS before any action.</footer></main>')
+    if not live:
+        out.append('<script>' + NAV_SCRIPT + '</script>')
+    out.append('</body></html>')
     return "\n".join(out)
 
 def md(value):
@@ -139,12 +218,12 @@ def render_markdown(report, meta):
          f"- **Generated (UTC):** {md(meta['generated_at'])}","","## Executive summary","",
          "| Metric | Count |","|---|---:|"]
     for label,key in (("Stacks","stacks"),("Resources","total"),("In sync","in_sync"),
-                      ("Modified","modified"),("Deleted","deleted"),("Not verified / other","other"),
+                      ("Drifted / Modified","modified"),("Deleted","deleted"),("Not verified / other","other"),
                       ("Stack errors","stack_errors")):
         out.append(f"| {label} | {c[key]} |")
     out += ["",f"Stack results: {c['stacks_synced']} synchronized; {c['stacks_drifted']} drifted; "
             f"{c['stacks_review']} require review; {c['stack_errors']} audit errors.","",NOTICE,"",
-            "## Stack overview","","| Stack | Status | Resources | In sync | Modified | Deleted | Other |",
+            "## Stack overview","","| Stack | Status | Resources | In sync | Drifted / Modified | Deleted | Other |",
             "|---|---|---:|---:|---:|---:|---:|"]
     if not report:
         out.append("| No stacks returned | REVIEW | 0 | 0 | 0 | 0 | 0 |")

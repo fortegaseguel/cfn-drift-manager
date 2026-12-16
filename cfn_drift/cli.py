@@ -328,7 +328,7 @@ def investigate(aws, stack, logical, log_group=None, since=None):
 def parse(argv=None):
     parser = argparse.ArgumentParser(prog="cfn-drift")
     sub = parser.add_subparsers(dest="cmd", required=True)
-    for name in ("audit","plan","repair","verify","investigate"):
+    for name in ("audit","plan","repair","verify","investigate","ui"):
         p = sub.add_parser(name)
         p.add_argument("--profile")
         p.add_argument("--region", required=True)
@@ -349,8 +349,11 @@ def parse(argv=None):
                                   help="Show progress, even when stderr is redirected")
             progress.add_argument("--no-progress", dest="progress", action="store_false",
                                   help="Disable audit progress")
+            p.add_argument("--serve", action="store_true", help="Open local interactive review server after audit")
             p.add_argument("--report-only", action="store_true",
                            help="Write the report without printing the terminal view or JSON")
+        elif name == "ui":
+            p.add_argument("--report-dir", default="reports", help="Directory for local reports and proposals")
         else:
             p.add_argument("--stack", required=True)
             p.add_argument("--resource", required=True, help="CloudFormation logical resource ID")
@@ -365,6 +368,8 @@ def parse(argv=None):
         args.all = True
     if args.cmd == "audit" and args.format == "json" and (args.interactive or args.pager or args.drift_only):
         parser.error("JSON output cannot be combined with terminal view options")
+    if args.cmd == "audit" and args.serve and (args.report is None or (args.report and not args.report.lower().endswith(".html"))):
+        parser.error("--serve requires an HTML --report")
     if args.cmd == "audit" and args.report_only:
         if args.report is None:
             parser.error("--report-only requires --report")
@@ -376,6 +381,10 @@ def main(argv=None):
     args = parse(argv)
     aws = AWS(args.profile, args.region)
     try:
+        if args.cmd == "ui":
+            from .web_review import serve
+            serve(aws, [], metadata(args.profile, args.region, "No audit yet"), args.report_dir, sys.modules[__name__])
+            return 0
         if args.cmd == "audit":
             path = report_path(args.report) if args.report is not None else None
             if path is not None and path.exists():
@@ -404,6 +413,9 @@ def main(argv=None):
                     emit(report)
                 else:
                     show_audit(report, args)
+            if args.serve:
+                from .web_review import serve
+                serve(aws, report, meta, path.parent, sys.modules[__name__])
             return 2 if not report or any("error" in e or not e.get("resources") or
                 any(r["status"] != "IN_SYNC" for r in e.get("resources", [])) for e in report) else 0
         if args.cmd == "verify":
