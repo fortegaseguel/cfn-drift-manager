@@ -3,6 +3,32 @@ import re
 from html import escape, unescape
 
 ES = {
+    "Use AWS values for conflicting local literals": "Usar valores AWS en literales locales en conflicto",
+    "Conflicting local literals will be replaced in the candidate only.": "Los literales locales en conflicto se reemplazarán únicamente en el candidato.",
+
+    "Local template sources": "Templates locales", "Template directory": "Carpeta de templates",
+    "AWS account environment": "Ambiente de la cuenta AWS", "Link directory": "Vincular carpeta",
+    "The directory is read locally. Automatic matching uses the account environment and stack name; ambiguous matches require selection.": "La carpeta se lee localmente. La búsqueda usa el ambiente de la cuenta y el nombre del stack; las coincidencias ambiguas requieren selección.",
+    "auto": "Automático", "production": "Producción", "development": "Desarrollo", "staging": "Staging", "shared": "Compartido",
+    "Compare local and deployed templates": "Comparar templates local y desplegado",
+    "Deployed template": "Template desplegado", "Local template": "Template local", "Local source": "Fuente local",
+    "Searching local templates…": "Buscando templates locales…", "Absent": "Ausente",
+    "environment_required": "Configura el ambiente de la cuenta", "not_configured": "Sin carpeta vinculada",
+    "not_found": "Sin coincidencias", "ambiguous": "Coincidencias ambiguas", "matched": "Vinculado",
+    "scan_limit": "Límite de búsqueda alcanzado; selecciona una ruta manual", "error": "Error",
+    "Matching templates": "Templates coincidentes", "Relative template path": "Ruta relativa al directorio",
+    "Bind selected template": "Vincular template seleccionado", "Bind path": "Vincular ruta",
+    "Resolved stack expectations": "Valores esperados resueltos por CloudFormation",
+    "Local vs deployed changes": "Cambios locales frente al despliegue",
+    "Local and deployed resource definitions match.": "Las definiciones local y desplegada coinciden.",
+    "Local changes": "Cambios locales", "Search logical ID or status": "Buscar ID lógico o estado",
+    "Show only source differences": "Mostrar solo diferencias de templates", "Other template sections": "Otras secciones del template",
+    "LOCAL_ONLY": "Solo local", "DEPLOYED_ONLY": "Solo desplegado", "MATCH": "Coincide", "CHANGED": "Modificado",
+    "Keep local · deployment proposal": "Mantener local · propuesta de despliegue",
+    "Keep deployed · local proposal": "Mantener desplegado · propuesta local",
+    "Keep deployed template": "Mantener template desplegado", "Keep local template": "Mantener template local",
+    "Saves a new candidate only. Review dependencies and deploy through your normal workflow.": "Solo guarda un candidato nuevo. Revisa las dependencias y despliega por tu flujo habitual.",
+
     "Manual review · save evidence": "Revisión manual · guardar evidencia",
     "Save review bundle": "Guardar revisión",
     "Automatic action is blocked. Prepare a manual review with evidence and suggested corrections.": "La acción automática está bloqueada. Prepara una revisión manual con evidencia y correcciones sugeridas.",

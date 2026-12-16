@@ -2,7 +2,7 @@
 
 Personal, provider-native CLI for auditing CloudFormation drift, investigating SQS queue deletions, and selectively repairing missing dead-letter queues without redeploying the stack.
 
-**Status:** v0.5.1. Audit supports all resource types exposed by CloudFormation; remediation is intentionally limited to SQS DLQ recreation and tag-only discrepancies. Not a general-purpose auto-repair engine.
+**Status:** v0.6.0. Audit supports all resource types exposed by CloudFormation; remediation is intentionally limited to SQS DLQ recreation and tag-only discrepancies. Not a general-purpose auto-repair engine.
 
 ## Install
 
@@ -79,6 +79,69 @@ to an audit with an HTML `--report` to open its results in the local UI.
 Static reports have clickable counts and expandable resource details, but
 cannot perform AWS calls. Repair plans expire after five minutes and are
 single-use. The report is an audit snapshot; re-audit after any applied repair.
+
+### Local source reconciliation (three-way comparison)
+
+Link a source repository with **Local template sources** in the console, or start with:
+
+```bash
+cfn-drift ui --profile Production --region us-east-1 \
+  --templates-dir ~/infrastructure
+```
+
+For accounts whose profile names are not environment names, select the environment
+in the console or explicitly configure the actual STS account IDs at startup (example IDs):
+
+```bash
+cfn-drift ui --profile work --region us-east-1 \
+  --templates-dir ~/infrastructure \
+  --template-account 111111111111=development \
+  --template-account 222222222222=production
+```
+
+The environment is identified by STS account mapping first, then by the initial
+profile's optional `--template-env` setting, then by recognizable profile names.
+Production matches `prod` / `production`; development and staging can match
+`dev` / `development` and `stg` / `stage` / `staging`, preferring the exact
+environment. Untagged paths are fallback candidates. An unknown environment
+requires an explicit selection. **Shared** searches only untagged paths.
+For example, a stack named `message-bus` can match
+`project/message-bus/production.yaml`, `production/message-bus.yml` or
+`message-bus-prod.json`. The resolver reads YAML/JSON only and validates
+that files have a CloudFormation Resources mapping; it skips symlinks,
+hidden folders and common dependency/output folders. Ambiguous or unmatched
+paths can be bound manually, relative to the linked directory. No account
+is inferred from arbitrary file contents. Configure an explicit account mapping
+if profile names are misleading. The root and bindings are session-local;
+pass startup flags for repeatable configuration.
+
+After auditing, click **Compare local and deployed templates** on a stack.
+The inventory includes local-only or deployed-only resources, structural changes
+to resource definitions, non-resource template sections, and the AWS drift
+status from the last audit. Open a resource to see the three columns:
+local source, original deployed template (with resolved stack expectations),
+and actual AWS properties reported by CloudFormation. A local-only change is
+not necessarily AWS drift. Local source resolution and comparison are on demand,
+not baked into static HTML/PDF audit exports.
+
+Reconciliation directions:
+- **Keep local:** export the local draft as a deployment proposal with its
+  differences from the deployed template.
+- **Keep deployed:** export a copy of the local draft that restores the selected
+  resource's deployed definition, preserving other local resources and sections.
+- **Keep AWS reality:** merge supported literal changes into a copy of the local
+  draft; preserve unrelated local changes and tag keys. Conflicting local
+  literals require an explicit override and preview. Intrinsics, inherited
+  values, transforms and unsupported changes remain manual.
+- **Keep template / AWS repair:** existing, restricted SQS repair adapter.
+- **Manual review:** export evidence including the linked local resource.
+
+All proposals are new private JSON files; the tool never overwrites your source
+tree or automatically deploys a local template. JSON export does not preserve
+YAML comments or formatting. Review parameters, dependencies, and deployer
+configuration before deployment; the tool does not resolve local parameter
+values or predict the fully processed result of macros. Actual property values
+are only those CloudFormation reports, not a complete service API inventory.
 
 ## Terminal views
 

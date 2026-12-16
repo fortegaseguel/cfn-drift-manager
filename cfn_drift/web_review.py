@@ -1,5 +1,6 @@
 """Local-only, explicit-confirmation review server. No remote listener."""
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import copy
 import hmac
 import io
 import threading
@@ -16,7 +17,9 @@ from .reporting import render_html, NAV_SCRIPT, metadata, write_report, report_p
 from .progress import AuditProgress
 from .console_style import CONSOLE_CSS
 from .i18n import ES, tr, language, static_markup
-from .review import ReviewError, snapshot, view, adopt_candidate, save_candidate, canonical, manual_resolution, property_root
+from .review import ReviewError, snapshot, view, adopt_candidate, save_candidate, canonical, manual_resolution, property_root, load_original, object_value
+
+from . import local_source as source
 
 SCRIPT = """
 const t=(text,params={})=>(translations[text]||text).replace(/\\{(\\w+)\\}/g,(m,k)=>params[k]??m);
@@ -36,6 +39,84 @@ function diff(panel, label, before, after){
   grid.append(el('pre',('− '+t('Stack expected')+'\\n')+fmt(before),'before'),el('pre',('+ '+t('AWS actual')+'\\n')+fmt(after),'after'));
   panel.append(grid);
 }
+function sourceDiff(panel,changes){
+  for(const d of changes){
+    panel.append(el('div',d.path,'diffpath'));
+    const grid=el('div',undefined,'diffgrid');
+    grid.append(el('pre','− '+t('Deployed template')+'\\n'+(d.before_present?fmt(d.before):t('Absent')),'before'),
+                el('pre','+ '+t('Local template')+'\\n'+(d.after_present?fmt(d.after):t('Absent')),'after'));
+    panel.append(grid);
+  }
+}
+function sourceStatus(panel, data){
+  panel.append(el('p',t('Local source')+': '+t(data.status)+(data.path?' · '+data.path:'')+
+    (data.account?' · '+data.account+' / '+t(data.environment):'')));
+  if(data.error)panel.append(el('p',data.error,'error'));
+}
+function threeWay(panel,data){
+  const local=data.local_source;
+  sourceStatus(panel,local);
+  if(local.status!=='matched')return;
+  const grid=el('div',undefined,'threeway-grid');
+  for(const [name,value,extra] of [
+    ['Local template',local.local_resource,null],
+    ['Deployed template',data.original_resource,local.expected_properties],
+    ['AWS actual',local.actual_properties,null]]){
+    const col=el('div',undefined,'threeway-col');
+    col.append(el('h4',t(name)),el('pre',fmt(value)));
+    if(extra!==null&&extra!==undefined){
+      const details=el('details');details.append(el('summary',t('Resolved stack expectations')),el('pre',fmt(extra)));col.append(details);
+    }
+    grid.append(col);
+  }
+  panel.append(grid,el('h4',t('Local vs deployed changes')));
+  if(local.differences.length)sourceDiff(panel,local.differences);
+  else panel.append(el('p',t('Local and deployed resource definitions match.')));
+}
+async function stackSource(button, path=null){
+  const key=button.dataset.sourceStack,panel=button.nextElementSibling;
+  button.disabled=true;panel.replaceChildren(el('p',t('Searching local templates…')));
+  try{
+    const data=await api(path===null?'source-stack':'source-bind',key,path===null?{}:{path});
+    panel.replaceChildren();sourceStatus(panel,data);
+    const controls=el('div',undefined,'field-row');
+    const select=el('select'),manual=el('input');
+    select.setAttribute('aria-label',t('Matching templates'));manual.placeholder=t('Relative template path');
+    if(data.candidates.length){
+      for(const candidate of data.candidates){
+        const o=el('option',candidate);o.value=candidate;o.selected=candidate===data.path;select.append(o);
+      }
+      controls.append(select,actionButton(t('Bind selected template'),()=>stackSource(button,select.value)));
+    }
+    controls.append(manual,actionButton(t('Bind path'),()=>{if(manual.value.trim())stackSource(button,manual.value.trim());}));
+    panel.append(controls);
+    if(data.status!=='matched')return;
+    const summary=el('p',data.inventory.length+' '+t('Resources')+' · '+data.inventory.filter(r=>r.status!=='MATCH').length+' '+t('Local changes'));
+    panel.append(summary);
+    const search=el('input');search.placeholder=t('Search logical ID or status');
+    const changed=el('input');changed.type='checkbox';changed.checked=true;
+    const label=el('label',t('Show only source differences'));label.prepend(changed);
+    panel.append(search,label);
+    const rows=el('div');panel.append(rows);
+    function paint(){
+      rows.replaceChildren();
+      for(const row of data.inventory){
+        if(changed.checked&&row.status==='MATCH')continue;
+        if(![row.logical_id,row.status,row.aws_status].join(' ').toLowerCase().includes(search.value.toLowerCase()))continue;
+        const item=el('details');item.append(el('summary',row.logical_id+' · '+t(row.status)+' · AWS '+row.aws_status));
+        if(row.resource_key){
+          const a=el('a',t('Review live differences'));a.href='#resource-'+row.resource_key.replace(':','-');item.append(a);
+        }
+        sourceDiff(item,row.differences);rows.append(item);
+      }
+    }
+    search.addEventListener('input',paint);changed.addEventListener('change',paint);paint();
+    if(data.template_sections.length){
+      const sections=el('details');sections.append(el('summary',t('Other template sections')));sourceDiff(sections,data.template_sections);panel.append(sections);
+    }
+  }catch(e){panel.replaceChildren(el('p',e.message,'error'));}
+  finally{button.disabled=false;}
+}
 function actionButton(label, fn){
   const b=el('button',label);b.type='button';b.addEventListener('click',fn);return b;
 }
@@ -45,6 +126,7 @@ async function review(button){
   try{
     const data=await api('review',key);
     panel.replaceChildren(el('p',(t('Live status')+': ')+data.status+' · '+data.type));
+    if(data.local_source)threeWay(panel,data);
     for(const d of data.differences){
       diff(panel,d.kind+' · '+d.path,d.expected,d.actual);
       if(d.template_present){
@@ -55,11 +137,17 @@ async function review(button){
     if(data.original_resource){
       const source=el('details');source.append(el('summary',t('Original deployed resource definition')),el('pre',fmt(data.original_resource)));panel.append(source);
     }
+    const actions=el('div',undefined,'source-actions'),preview=el('div');
     if(['MODIFIED','DELETED'].includes(data.status)){
-      const actions=el('div'),preview=el('div');
       actions.append(actionButton(t('Keep template · plan AWS repair'),()=>prepare('keep',key,preview)),
-                     actionButton(t('Keep AWS reality · propose template'),()=>prepare('adopt',key,preview)),
-                     actionButton(t('Manual review · save evidence'),()=>prepare('manual',key,preview)));
+                     actionButton(t('Keep AWS reality · propose template'),()=>prepare('adopt',key,preview)));
+    }
+    if(data.local_source?.status==='matched'){
+      actions.append(actionButton(t('Keep local · deployment proposal'),()=>prepare('local',key,preview)),
+                     actionButton(t('Keep deployed · local proposal'),()=>prepare('deployed',key,preview)));
+    }
+    if(actions.childNodes.length||data.local_source){
+      actions.append(actionButton(t('Manual review · save evidence'),()=>prepare('manual',key,preview)));
       panel.append(actions,preview);
     }
   }catch(e){panel.replaceChildren(el('p',e.message,'error'));}
@@ -87,12 +175,25 @@ async function prepare(direction,key,panel){
     if(direction!=='manual'){
       panel.append(el('p',t('Automatic action is blocked. Prepare a manual review with evidence and suggested corrections.')),
                    actionButton(t('Open manual review'),()=>prepare('manual',key,panel)));
+      if(direction==='adopt'&&e.message.includes('local and AWS both changed')){
+        panel.append(actionButton(t('Use AWS values for conflicting local literals'),()=>prepare('adopt_override',key,panel)));
+      }
     }
   }
 }
 document.querySelectorAll('button.review').forEach(b=>b.addEventListener('click',()=>review(b)));
+document.querySelectorAll('button.source-stack').forEach(b=>b.addEventListener('click',()=>stackSource(b)));
+const sourceConfig=document.getElementById('save-source');
+sourceConfig.addEventListener('click',async()=>{
+  sourceConfig.disabled=true;
+  const status=document.getElementById('source-status');
+  try{
+    await api('source-config',null,{root:document.getElementById('source-root').value,environment:document.getElementById('source-env').value});
+    location.reload();
+  }catch(e){status.textContent=e.message;sourceConfig.disabled=false;}
+});
 function maybeReview(item){
-  if(!item||!['MODIFIED','DELETED'].includes(item.dataset.status))return;
+  if(!item||(!['MODIFIED','DELETED'].includes(item.dataset.status)&&!document.getElementById('source-root').value))return;
   const b=item.querySelector('button.review');
   if(b&&!b.disabled&&!b.nextElementSibling.hasChildNodes())review(b);
 }
@@ -105,6 +206,7 @@ function selectTab(tab){
   document.getElementById('verify-menu').hidden=tab!=='verify';
   document.getElementById('investigate-menu').hidden=tab!=='investigate';
   document.getElementById('audit-results').hidden=!['audit','repair'].includes(tab);
+  document.getElementById('source-menu').hidden=!['audit','repair'].includes(tab);
   document.getElementById('page-title').textContent=t({audit:'Audit stacks',repair:'Plan & Repair',verify:'Verify resource',investigate:'Investigate deletion'}[tab]);
 }
 function tabFromHash(){
@@ -253,7 +355,7 @@ for(const action of ['verify','investigate']){
 
 
 class ReviewSession:
-    def __init__(self, aws, report, meta, directory, cli):
+    def __init__(self, aws, report, meta, directory, cli, templates_dir=None, template_env="auto", account_env=None):
         self.aws, self.report, self.meta, self.directory, self.cli = aws, report, meta, directory, cli
         self.token = secrets.token_urlsafe(32)
         self.nonce = secrets.token_urlsafe(24)
@@ -268,6 +370,53 @@ class ReviewSession:
         self.cancelled = False
         self.finalizing = False
         self.worker = None
+        self.source_root = source.root_path(templates_dir) if templates_dir else None
+        self.default_env = template_env
+        self.initial_profile = aws.profile
+        self.last_accounts = {}
+        self.account_env = dict(account_env or {})
+        self.bindings = {}
+
+    def source_identity(self):
+        account = self.aws.call("sts", "get-caller-identity").get("Account")
+        if not isinstance(account, str) or not re.fullmatch(r"\d{12}", account):
+            raise ReviewError("AWS account could not be identified")
+        self.last_accounts[self.aws.profile] = account
+        env = self.account_env.get(account, self.default_env if self.aws.profile == self.initial_profile else "auto")
+        if env == "auto":
+            env = source.infer_environment(self.aws.profile)
+        return account, env
+
+    def source_for(self, stack):
+        if not self.source_root:
+            return {"status": "not_configured", "candidates": []}
+        account, env = self.source_identity()
+        if stack.startswith("arn:") and stack.split(":")[4] != account:
+            raise ReviewError("Stack ARN does not match the current AWS account")
+        result = source.discover(self.source_root, stack, env, self.cli.TemplateLoader,
+                                 self.bindings.get((account, stack)))
+        return {**result, "account": account, "environment": env}
+
+    def source_context(self, stack):
+        try:
+            result = self.source_for(stack)
+        except (ReviewError, OSError, self.cli.Failure) as exc:
+            return {"status": "error", "error": str(exc), "candidates": []}
+        return result
+
+    def require_source(self, stack):
+        result = self.source_for(stack)
+        if result["status"] != "matched":
+            raise ReviewError("Link an unambiguous local template before preparing this action")
+        return result
+
+    def stack_entry(self, key):
+        if not isinstance(key, str) or not re.fullmatch(r"\d{1,6}", key):
+            raise ReviewError("Invalid stack index")
+        try:
+            return self.report[int(key)]
+        except IndexError:
+            raise ReviewError("Stack not in this audit")
 
     def profile_options(self):
         try:
@@ -285,6 +434,7 @@ class ReviewSession:
         if profile != self.aws.profile:
             self.aws = self.cli.AWS(profile, self.aws.region)
             self.plans.clear()
+            self.bindings.clear()
             self.report = []
             self.meta = metadata(profile, self.aws.region, "No audit yet")
             self.last_report = self.progress = self.audit_error = None
@@ -376,11 +526,40 @@ class ReviewSession:
             if plan["action"] == "none":
                 raise ReviewError("Resource already in sync")
             return plan, plan, "Restore AWS to template", "Only supported SQS adapters can apply changes. State is rechecked before writing.", f"APPLY {logical}"
-        if direction == "adopt":
+        if direction in ("local", "deployed"):
+            linked = self.require_source(stack)
+            local = linked["template"]
+            drift, deployed, _ = self.fresh(key)
+            candidate = copy.deepcopy(local)
+            if direction == "deployed":
+                if logical not in deployed.get("Resources", {}):
+                    raise ReviewError("Resource is not in the original deployed template")
+                candidate["Resources"][logical] = copy.deepcopy(deployed["Resources"][logical])
+                title = "Keep deployed template"
+                changes = source.differences(local, candidate)
+            else:
+                title = "Keep local template"
+                changes = source.differences(deployed, candidate)
+            preview = {"source": linked["path"], "account": linked["account"], "changes": changes,
+                       "aws_differences": view(drift, deployed.get("Resources", {}).get(logical))["differences"]}
+            payload = {"local": local, "deployed": deployed, "candidate": candidate, "drift": {k:v for k,v in drift.items() if k != "Timestamp"},
+                       "source": linked["path"], "account": linked["account"]}
+            return payload, preview, title, "Saves a new candidate only. Review dependencies and deploy through your normal workflow.", f"SAVE {logical}"
+        if direction in ("adopt", "adopt_override"):
             drift, template, _ = self.fresh(key)
             tag_changes = any(property_root(d.get("PropertyPath")) == "Tags" for d in drift.get("PropertyDifferences", []))
             stack_tags = self.cli.stack_info(self.aws, stack).get("Tags", []) if tag_changes else None
             candidate, changes = adopt_candidate(drift, template, logical, stack_tags=stack_tags)
+            if direction == "adopt_override" and not self.source_root:
+                raise ReviewError("Link a local source first")
+            if self.source_root:
+                linked = self.require_source(stack)
+                local = linked["template"]
+                candidate = source.merge_adoption(local, template, candidate, logical, changes, replace_conflicts=direction == "adopt_override")
+                payload = {"original": template, "local": local, "candidate": candidate, "changes": changes,
+                           "source": linked["path"], "account": linked["account"], "drift": {k:v for k,v in drift.items() if k != "Timestamp"}}
+                preview = {"source": linked["path"], "changes": source.differences(local, candidate)}
+                return payload, preview, "Adopt AWS reality", "Conflicting local literals will be replaced in the candidate only." if direction == "adopt_override" else "Saves a new candidate only. Review dependencies and deploy through your normal workflow.", f"SAVE {logical}"
             # Fingerprint includes both original and proposed template to detect any change.
             payload = {"original": template, "candidate": candidate, "changes": changes}
             return payload, changes, "Adopt AWS reality", "Saves a NEW JSON template candidate locally. Does not deploy or edit your source repository.", f"SAVE {logical}"
@@ -392,6 +571,13 @@ class ReviewSession:
             except self.cli.Failure as exc:
                 info, context_error = {}, str(exc)
             evidence = manual_resolution(drift, template, logical, info, self.aws.profile, self.aws.region, stack)
+            if self.source_root:
+                linked = self.source_context(stack)
+                local = linked.pop("template", None)
+                evidence["local_source"] = linked
+                if local is not None:
+                    evidence["local_resource"] = local.get("Resources", {}).get(logical)
+                    evidence["local_vs_deployed"] = source.differences(template.get("Resources", {}).get(logical), evidence["local_resource"])
             if context_error:
                 evidence["stack_context_error"] = context_error
                 evidence["guidance"] += " Stack context was unavailable; inherited tags could not be verified."
@@ -415,6 +601,52 @@ class ReviewSession:
             raise ReviewError("Audit is running; wait or cancel before starting another action")
         if action == "profile":
             return self.switch_profile(data.get("profile"))
+        if action == "source-config":
+            value, env = data.get("root"), data.get("environment")
+            if not isinstance(value, str) or env not in source.ENV_CHOICES:
+                raise ReviewError("Invalid source configuration")
+            new_root = source.root_path(value) if value.strip() else None
+            if new_root:
+                account, _ = self.source_identity()
+                if env == "auto":
+                    self.account_env[account] = "auto"
+                else:
+                    self.account_env[account] = env
+            self.source_root = new_root
+            self.bindings.clear()
+            self.plans.clear()
+            self.revision = secrets.token_urlsafe(12)
+            return {"configured": bool(new_root)}
+        if action in ("source-stack", "source-bind"):
+            entry = self.stack_entry(data.get("key"))
+            stack = entry["stack"]
+            if action == "source-bind":
+                if not self.source_root:
+                    raise ReviewError("Link a local template directory first")
+                account, env = self.source_identity()
+                relative = data.get("path")
+                if not isinstance(relative, str) or not relative.strip():
+                    raise ReviewError("Select a relative template path")
+                source.discover(self.source_root, stack, env, self.cli.TemplateLoader, selected=relative)
+                if env == "auto":
+                    raise ReviewError("Choose the AWS account environment first")
+                self.bindings[(account, stack)] = relative
+                self.plans.clear()
+            linked = self.source_context(stack)
+            local = linked.pop("template", None)
+            if local is not None:
+                deployed = load_original(self.aws, stack, self.cli.TemplateLoader)
+                statuses = {r["logical_id"]: r["status"] for r in entry.get("resources", [])}
+                linked["inventory"] = [{**row, "aws_status": statuses.get(row["logical_id"], "NOT_AUDITED")}
+                                       for row in source.inventory(deployed, local)]
+                existing = {r["logical_id"]: i for i, r in enumerate(entry.get("resources", []))}
+                for row in linked["inventory"]:
+                    if row["logical_id"] in existing:
+                        row["resource_key"] = f'{data["key"]}:{existing[row["logical_id"]]}'
+                linked["template_sections"] = source.differences(
+                    {k:v for k,v in deployed.items() if k != "Resources"},
+                    {k:v for k,v in local.items() if k != "Resources"})
+            return linked
         if action == "audit":
             stack = self.validate_stack(data.get("stack"))
             self.plans.clear()
@@ -441,8 +673,23 @@ class ReviewSession:
         key = data.get("key")
         self.resource(key)
         if action == "review":
-            drift, _, resource = self.fresh(key)
-            return view(drift, resource)
+            drift, template, resource = self.fresh(key)
+            result = view(drift, resource)
+            if self.source_root:
+                stack, logical = self.resource(key)
+                linked = self.source_context(stack)
+                local = linked.pop("template", None)
+                if local is not None:
+                    local_resource = local.get("Resources", {}).get(logical)
+                    linked["local_resource"] = local_resource
+                    linked["differences"] = source.differences(resource, local_resource)
+                    for key_name, property_name in (("expected_properties", "ExpectedProperties"), ("actual_properties", "ActualProperties")):
+                        try:
+                            linked[key_name] = object_value(drift.get(property_name))
+                        except (ReviewError, ValueError, TypeError):
+                            pass
+                result["local_source"] = linked
+            return result
         if action == "plan":
             direction = data.get("direction")
             payload, preview, title, note, confirmation = self.prepare(key, direction)
@@ -547,6 +794,19 @@ class ReviewSession:
 <pre id="investigate-result" class="result"></pre></div></section>
 """
         sidebar, menu = static_markup(lang, sidebar), static_markup(lang, menu)
+        current_env = self.account_env.get(self.last_accounts.get(self.aws.profile),
+                                           self.default_env if self.aws.profile == self.initial_profile else "auto")
+        env_options = "".join(f'<option value="{env}"{" selected" if env == current_env else ""}>{t(env)}</option>'
+                              for env in source.ENV_CHOICES)
+        root_value = html_escape(str(self.source_root)) if self.source_root else ""
+        source_menu = (f'<section class="card control-panel" id="source-menu"><div class="panel-heading"><h2>{t("Local template sources")}</h2></div>'
+                       f'<div class="panel-body"><div class="field-row"><label class="field"><span>{t("Template directory")}</span>'
+                       f'<input id="source-root" value="{root_value}" placeholder="/path/to/infrastructure"></label>'
+                       f'<label class="field"><span>{t("AWS account environment")}</span><select id="source-env">{env_options}</select></label>'
+                       f'<div class="field-actions"><button type="button" id="save-source"{disabled}>{t("Link directory")}</button></div></div>'
+                       f'<p class="muted">{t("The directory is read locally. Automatic matching uses the account environment and stack name; ambiguous matches require selection.")}</p>'
+                       f'<p id="source-status" aria-live="polite">{html_escape(self.last_accounts.get(self.aws.profile, ""))}</p></div></section>')
+        menu += source_menu
         snapshot = '<div class="snapshot-strip">' + ''.join(
             f'<span><b>{t(label)}:</b> {t(self.meta[key]) if key == "scope" and self.meta[key] in ("No audit yet","All non-deleted stacks in selected region") else html_escape(self.meta[key])}</span>'
             for label, key in (("Scope", "scope"), ("Profile", "profile"), ("Region", "region"), ("Generated (UTC)", "generated_at"))
@@ -569,8 +829,8 @@ class ReviewSession:
                 + f'<script nonce="{self.nonce}">{NAV_SCRIPT}\nconst translations={json.dumps(ES if lang=="es" else {},ensure_ascii=False)};\n{SCRIPT}</script></body></html>')
 
 
-def serve(aws, report, meta, directory, cli):
-    session = ReviewSession(aws, report, meta, Path(directory), cli)
+def serve(aws, report, meta, directory, cli, templates_dir=None, template_env="auto", account_env=None):
+    session = ReviewSession(aws, report, meta, Path(directory), cli, templates_dir, template_env, account_env)
 
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
@@ -603,7 +863,7 @@ def serve(aws, report, meta, directory, cli):
                 or not hmac.compare_digest(self.headers.get("X-Review-Token", ""), session.token)):
                 self.reply(403, {"error": "Invalid local review session"})
                 return
-            if self.path not in ("/api/review", "/api/plan", "/api/apply", "/api/audit", "/api/status", "/api/verify", "/api/investigate", "/api/profile", "/api/cancel", "/api/pdf"):
+            if self.path not in ("/api/review", "/api/plan", "/api/apply", "/api/audit", "/api/status", "/api/verify", "/api/investigate", "/api/profile", "/api/cancel", "/api/pdf", "/api/source-config", "/api/source-stack", "/api/source-bind"):
                 self.reply(404, {"error": "Not found"})
                 return
             try:

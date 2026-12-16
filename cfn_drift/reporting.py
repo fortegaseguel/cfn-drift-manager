@@ -231,6 +231,9 @@ def render_html(report, meta, live=False, lang="en"):
             out.append(f'<p class="muted"><code>{html_escape(entry["stack"])}</code></p>')
         if entry.get("error"):
             out.append(f'<p class="error">{t("Audit error")}: {html_escape(entry["error"])}</p>')
+        if live:
+            out.append(f'<button type="button" class="source-stack" data-source-stack="{i}">{t("Compare local and deployed templates")}</button>'
+                       '<div class="review-panel" aria-live="polite"></div>')
         resources = entry.get("resources", [])
         for key, label in GROUPS:
             members = [(j, r) for j, r in enumerate(resources) if group_key(r) == key]

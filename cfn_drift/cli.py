@@ -182,6 +182,8 @@ def intrinsic(loader, suffix, node):
         value = loader.construct_sequence(node, deep=True)
     else:
         value = loader.construct_mapping(node, deep=True)
+    if suffix == "GetAtt" and isinstance(value, str) and "." in value:
+        value = value.split(".", 1)
     return {suffix if suffix in ("Ref", "Condition") else "Fn::" + suffix: value}
 
 TemplateLoader.add_multi_constructor("!", intrinsic)
@@ -403,7 +405,11 @@ def parse(argv=None):
             p.add_argument("--report-only", action="store_true",
                            help="Write the report without printing the terminal view or JSON")
         elif name == "ui":
+            from .local_source import ENV_CHOICES
             p.add_argument("--report-dir", default="reports", help="Directory for local reports and proposals")
+            p.add_argument("--templates-dir", help="Local root directory containing CloudFormation source templates")
+            p.add_argument("--template-env", choices=ENV_CHOICES, default="auto", help="Default local environment selector")
+            p.add_argument("--template-account", action="append", default=[], metavar="ACCOUNT=ENV", help="Map a 12-digit AWS account to production, staging, development or shared; repeatable")
         else:
             p.add_argument("--stack", required=True)
             p.add_argument("--resource", required=True, help="CloudFormation logical resource ID")
@@ -413,6 +419,15 @@ def parse(argv=None):
         if name == "repair":
             p.add_argument("--apply", action="store_true", help="Allow writes after typed confirmation")
     args = parser.parse_args(argv)
+    if args.cmd == "ui":
+        from .local_source import ENV_CHOICES
+        mappings = {}
+        for mapping in args.template_account:
+            account, separator, env = mapping.partition("=")
+            if not separator or not re.fullmatch(r"\d{12}", account) or env not in ENV_CHOICES[1:]:
+                parser.error("--template-account requires ACCOUNT=ENV")
+            mappings[account] = env
+        args.template_account = mappings
     if args.cmd == "audit" and args.stack == "all":
         args.stack = None
         args.all = True
@@ -433,7 +448,11 @@ def main(argv=None):
     try:
         if args.cmd == "ui":
             from .web_review import serve
-            serve(aws, [], metadata(args.profile, args.region, "No audit yet"), args.report_dir, sys.modules[__name__])
+            from .review import ReviewError
+            try:
+                serve(aws, [], metadata(args.profile, args.region, "No audit yet"), args.report_dir, sys.modules[__name__], args.templates_dir, args.template_env, args.template_account)
+            except ReviewError as exc:
+                raise Failure(str(exc)) from exc
             return 0
         if args.cmd == "audit":
             path = report_path(args.report) if args.report is not None else None

@@ -101,3 +101,13 @@ body.console{background:var(--bg);color:var(--ink);min-height:100vh}
 @media(max-width:650px){.console .console-topbar{position:relative;align-items:flex-start}.console .profile-switch{justify-content:flex-start;width:100%}.console .console-shell{display:block}.console .sidebar{height:auto;position:static;padding:8px 12px;border-bottom:1px solid var(--line);border-right:0}.console .side-title,.console .sidebar-separator,.console .side-context{display:none}.console .side-nav{grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}.console .side-nav a{min-height:35px;padding:7px 9px;font-size:12px}.console .workspace{padding:16px 12px}.console .page-title{font-size:23px}.console .panel-heading,.console .panel-body{padding:14px}.console .field-actions{width:100%}.console .field-actions button{width:100%}.console .table-controls .table-count{margin-left:0}.console [id]{scroll-margin-top:10px}}
 @media print{.console .console-topbar,.console .sidebar,.console .control-panel,.console .table-controls,.console button{display:none!important}.console .console-shell{display:block}.console .workspace{padding:0}.console .card{box-shadow:none}.console .metrics{grid-template-columns:repeat(5,1fr)}}
 """
+
+CONSOLE_CSS += """
+.console .threeway-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:14px 0}
+.console .threeway-col{border:1px solid #d5d9d9;border-radius:6px;padding:10px;min-width:0}
+.console .threeway-col h4{margin:0 0 8px}
+.console .threeway-col pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto}
+.console .source-actions{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}
+.console #source-root{min-width:220px;width:100%}
+@media(max-width:1000px){.console .threeway-grid{grid-template-columns:1fr}}
+"""
