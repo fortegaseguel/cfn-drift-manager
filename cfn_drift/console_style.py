@@ -72,7 +72,16 @@ body.console{background:var(--bg);color:var(--ink);min-height:100vh}
 .console tr:hover td{background:#f7fafb}
 .console td.num a{font-weight:650}
 .console .badge{border-radius:4px;padding:3px 7px;font-size:11px}
-.console .findings-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));align-items:start;gap:10px;margin-bottom:18px}.console details.index{padding:13px 16px;margin:0;box-shadow:none}.console details.index ul{padding-left:18px;margin-bottom:0}.console details.index li{margin:6px 0}
+.console #findings-browser{display:block;padding:0;overflow:hidden;margin-bottom:18px}
+.console .finding-tabs{display:flex;flex-wrap:wrap;gap:8px;padding:14px 18px;border-bottom:1px solid var(--line)}
+.console .finding-tabs button{display:flex;gap:7px;align-items:center;font-weight:600}
+.console .finding-tabs button span{border-radius:10px;background:#e5edf0;padding:1px 6px;font-size:11px;color:#415564}
+.console .finding-tabs button[aria-pressed="true"]{background:var(--accent-soft);border-color:var(--accent);color:var(--accent-dark)}
+.console .finding-pagination{display:flex;justify-content:flex-end;align-items:center;gap:12px;padding:12px 18px;border-top:1px solid var(--line);color:var(--muted)}
+.console .finding-path{display:block;max-width:380px;overflow-wrap:anywhere;font-size:12px}
+.console .report-actions{display:flex;align-items:center;justify-content:flex-end;gap:12px;margin:10px 0 12px}
+.console #ui-language{min-width:98px;max-width:120px}
+.console #pdf-status{font-size:12px;color:var(--muted)}.console details.index{padding:13px 16px;margin:0;box-shadow:none}.console details.index ul{padding-left:18px;margin-bottom:0}.console details.index li{margin:6px 0}
 .console details.resource{padding:13px 14px;border-radius:5px;background:#fafcfd}
 .console details.resource[open]{background:#fff;border-color:#8bb8c0}
 .console details.resource summary{gap:12px}

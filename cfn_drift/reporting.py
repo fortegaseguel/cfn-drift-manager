@@ -5,6 +5,7 @@ from html import escape
 from pathlib import Path
 import re
 from .display import clean
+from .i18n import tr, language, static_markup
 
 NOTICE = ("CloudFormation checks explicitly declared properties for supported resources. "
           "IN_SYNC does not guarantee application health or absence of undeclared differences. "
@@ -122,15 +123,54 @@ def count_link(value, target):
     return f'<a href="#{target}">{value}</a>' if value else "0"
 
 
-def render_html(report, meta, live=False):
+def render_findings(report, lang):
+    t = lambda value: html_escape(tr(lang, value))
+    out = ['<div class="card table-card findings-grid" id="findings-browser">']
     c = inventory(report)
-    out = ['<!doctype html><html lang="en"><head><meta charset="utf-8">',
+    out.append('<div class="finding-tabs">')
+    # Keep the old metric hash links: these buttons select their associated status.
+    for key, label in (("all", "All resources"),) + GROUPS + (("errors", "Stack errors"),):
+        number = c["total"] + c["stack_errors"] if key == "all" else c["stack_errors"] if key == "errors" else c[key]
+        out.append(f'<button type="button" data-finding-tab="{key}" id="index-{key}" aria-pressed="{"true" if key == "modified" else "false"}">{t(label)} <span>{number}</span></button>')
+    out.append('</div><div class="table-controls">'
+               f'<input id="finding-search" type="search" aria-label="{t("Search findings")}" placeholder="{t("Stack, resource, type or property…")}">'
+               f'<select id="finding-stack" aria-label="{t("Filter by stack")}"><option value="">{t("All stacks")}</option>')
+    for i, entry in enumerate(report):
+        out.append(f'<option value="{i}">{html_escape(stack_name(entry["stack"]))}</option>')
+    out.append(f'</select><button id="finding-clear" type="button">{t("Clear filters")}</button>'
+               '<span class="table-count" id="finding-count" aria-live="polite"></span></div>')
+    out.append(static_markup(lang,'<div class="table-wrap"><table><thead><tr><th>Stack</th><th>Resource</th><th>Resource type</th><th>Status</th><th>Differences</th></tr></thead><tbody>'))
+    for i, entry in enumerate(report):
+        name = html_escape(stack_name(entry["stack"]))
+        if entry.get("error"):
+            out.append(f'<tr data-finding-row data-finding-group="errors" data-finding-stack="{i}"><td>{name}</td>'
+                       f'<td><a href="#stack-{i}">{t("Audit error")}</a></td><td>—</td><td>{badge("AUDIT_ERROR")}</td><td>{html_escape(entry["error"])}</td></tr>')
+        for j, resource in enumerate(entry.get("resources", [])):
+            differences = resource.get("differences", [])
+            paths = "; ".join(f'{d.get("kind", "")}: {d.get("path", "")}' for d in differences)
+            rid = html_escape(resource["logical_id"])
+            physical = html_escape(resource.get("physical_id", ""))
+            out.append(f'<tr data-finding-row data-finding-group="{group_key(resource)}" data-finding-stack="{i}" '
+                       f'data-finding-physical="{physical}"><td>{name}</td><td><a href="#resource-{i}-{j}">{rid}</a></td>'
+                       f'<td>{html_escape(resource["type"])}</td><td>{badge(resource["status"])}</td>'
+                       f'<td><span class="finding-path">{html_escape(paths) or "—"}</span></td></tr>')
+    out.append(f'<tr id="finding-empty" hidden><td colspan="5">{t("No matching findings.")}</td></tr></tbody></table></div>'
+               f'<div class="finding-pagination"><button id="finding-prev" type="button">{t("Previous")}</button>'
+               f'<span id="finding-page"></span><button id="finding-next" type="button">{t("Next")}</button></div></div>')
+    return "".join(out)
+
+
+def render_html(report, meta, live=False, lang="en"):
+    lang = language(lang)
+    t = lambda value: html_escape(tr(lang, value))
+    c = inventory(report)
+    out = [f'<!doctype html><html lang="{lang}"><head><meta charset="utf-8">',
            '<meta name="viewport" content="width=device-width,initial-scale=1">',
-           '<title>CloudFormation drift audit</title><style>', CSS, '</style></head><body><main>',
-           '<header><h1>CloudFormation drift audit</h1><div class="meta">']
+           f'<title>{t("CloudFormation drift audit")}</title><style>', CSS, '</style></head><body><main>',
+           f'<header><h1>{t("CloudFormation drift audit")}</h1><div class="meta">']
     for label,key in (("Profile","profile"),("Region","region"),("Scope","scope"),("Generated (UTC)","generated_at")):
-        out.append(f'<span><b>{label}:</b> {html_escape(meta[key])}</span>')
-    out.append('</div></header><h2>Executive summary</h2><div class="metrics">')
+        out.append(f'<span><b>{t(label)}:</b> {t(meta[key]) if key == "scope" and meta[key] in ("No audit yet", "All non-deleted stacks in selected region") else html_escape(meta[key])}</span>')
+    out.append(f'</div></header><h2>{t("Executive summary")}</h2><div class="metrics">')
     metrics = (("Stacks",c["stacks"],""),("Resources",c["total"],""),
                ("In sync",c["in_sync"],"ok"),("Drifted / Modified",c["modified"],"warn"),
                ("Deleted",c["deleted"],"bad"),("Not verified / other",c["other"],""),
@@ -139,28 +179,30 @@ def render_html(report, meta, live=False):
                       "Drifted / Modified": "index-modified", "Deleted": "index-deleted",
                       "Not verified / other": "index-other", "Stack errors": "index-errors"}
     for label,value,style in metrics:
-        out.append(f'<div class="metric {style}"><small>{label}</small><strong>'
+        out.append(f'<div class="metric {style}"><small>{t(label)}</small><strong>'
                    f'{count_link(value, metric_targets[label])}</strong></div>')
     out.append('</div>')
-    out.append(f'<p class="audit-summary"><b>Stack results:</b> {c["stacks_synced"]} synchronized · {c["stacks_drifted"]} drifted · '
-               f'{c["stacks_review"]} require review · {c["stack_errors"]} audit errors.</p>')
+    out.append(f'<p class="audit-summary"><b>{t("Stack results")}:</b> '
+               + (f'{c["stacks_synced"]} sincronizados · {c["stacks_drifted"]} con drift · {c["stacks_review"]} requieren revisión · {c["stack_errors"]} errores de auditoría.'
+                  if lang == "es" else f'{c["stacks_synced"]} synchronized · {c["stacks_drifted"]} drifted · {c["stacks_review"]} require review · {c["stack_errors"]} audit errors.') + '</p>')
     if not report:
-        out.append('<p class="muted">Run an audit to populate this inventory.</p>' if live and meta.get('scope') == 'No audit yet' else '<p class="error">No stacks were returned. No compliance conclusion can be made.</p>')
-    out.append('<p class="muted">'+html_escape(NOTICE)+'</p>')
-    out.append('<h2 id="overview">Stack overview</h2>')
+        msg = "Run an audit to populate this inventory." if live and meta.get("scope") == "No audit yet" else "No stacks were returned. No compliance conclusion can be made."
+        out.append(f'<p class="muted">{t(msg)}</p>')
+    out.append('<p class="muted">'+t(NOTICE)+'</p>')
+    out.append(f'<h2 id="overview">{t("Stack overview")}</h2>')
     if live:
-        out.append('<div class="card table-card"><div class="table-controls">'
+        out.append(static_markup(lang, '<div class="card table-card"><div class="table-controls">'
                    '<input id="stack-filter" type="search" aria-label="Search stacks" placeholder="Search stacks…">'
                    '<select id="stack-status-filter" aria-label="Filter by stack status">'
                    '<option value="">All statuses</option><option value="DRIFTED">Drifted</option>'
                    '<option value="IN_SYNC">In sync</option><option value="REVIEW">Review</option>'
                    '<option value="AUDIT_ERROR">Audit error</option></select>'
-                   f'<span class="table-count" id="stack-filter-count">{len(report)} stacks</span></div><div class="table-wrap">')
+                   f'<span class="table-count" id="stack-filter-count">{len(report)} stacks</span></div><div class="table-wrap">'))
     else:
         out.append('<div class="card table-wrap">')
-    out.append('<table><thead><tr><th>Stack</th><th>Status</th>'
+    out.append(static_markup(lang, '<table><thead><tr><th>Stack</th><th>Status</th>'
                '<th class="num">Resources</th><th class="num">In sync</th><th class="num">Drifted / Modified</th>'
-               '<th class="num">Deleted</th><th class="num">Other</th></tr></thead><tbody>')
+               '<th class="num">Deleted</th><th class="num">Other</th></tr></thead><tbody>'))
     for i,entry in enumerate(report):
         s=counts(entry.get("resources",[]))
         attrs = (f' data-stack-row data-stack-name="{html_escape(stack_name(entry["stack"]))}"'
@@ -169,33 +211,32 @@ def render_html(report, meta, live=False):
                    + f'<td class="num">{count_link(s["total"], f"stack-{i}")}</td>'
                    + ''.join(f'<td class="num">{count_link(s[k], group_target(i, k, entry.get("resources", [])))}</td>'
                              for k, _ in GROUPS) + '</tr>')
-    out.append('</tbody></table></div>' + ('</div>' if live else '') + '<h2>Findings by status</h2>')
+    out.append('</tbody></table></div>' + ('</div>' if live else '') + f'<h2>{t("Findings by status")}</h2>')
     if live:
-        out.append('<div class="findings-grid">')
-    for key, label in GROUPS + (("errors", "Stack errors"),):
-        out.append(f'<details class="card index" id="index-{key}"><summary>{label}</summary><ul>')
-        for i, entry in enumerate(report):
-            n = int(bool(entry.get("error"))) if key == "errors" else counts(entry.get("resources", []))[key]
-            target = f"stack-{i}" if key == "errors" else group_target(i, key, entry.get("resources", []))
-            if n:
-                out.append(f'<li><a href="#{target}">{html_escape(stack_name(entry["stack"]))} ({n})</a></li>')
-        out.append('</ul></details>')
-    if live:
-        out.append('</div>')
-    out.append('<h2 id="resource-inventory">Resource inventory</h2>')
+        out.append(render_findings(report, lang))
+    else:
+        for key, label in GROUPS + (("errors", "Stack errors"),):
+            out.append(f'<details class="card index" id="index-{key}"><summary>{t(label)}</summary><ul>')
+            for i, entry in enumerate(report):
+                n = int(bool(entry.get("error"))) if key == "errors" else counts(entry.get("resources", []))[key]
+                target = f"stack-{i}" if key == "errors" else group_target(i, key, entry.get("resources", []))
+                if n:
+                    out.append(f'<li><a href="#{target}">{html_escape(stack_name(entry["stack"]))} ({n})</a></li>')
+            out.append('</ul></details>')
+    out.append(f'<h2 id="resource-inventory">{t("Resource inventory")}</h2>')
     for i,entry in enumerate(report):
         out.append(f'<section class="card" id="stack-{i}"><h3>{html_escape(stack_name(entry["stack"]))} '
                    f'{badge(stack_status(entry))}</h3>')
         if stack_name(entry["stack"])!=entry["stack"]:
             out.append(f'<p class="muted"><code>{html_escape(entry["stack"])}</code></p>')
         if entry.get("error"):
-            out.append(f'<p class="error">Audit error: {html_escape(entry["error"])}</p>')
+            out.append(f'<p class="error">{t("Audit error")}: {html_escape(entry["error"])}</p>')
         resources = entry.get("resources", [])
         for key, label in GROUPS:
             members = [(j, r) for j, r in enumerate(resources) if group_key(r) == key]
             if not members:
                 continue
-            out.append(f'<div class="group" id="group-{i}-{key}"><h4>{label} ({len(members)})</h4>')
+            out.append(f'<div class="group" id="group-{i}-{key}"><h4>{t(label)} ({len(members)})</h4>')
             for j, r in members:
                 rid = f"resource-{i}-{j}"
                 out.append(f'<details class="resource" id="{rid}" data-status="{html_escape(r["status"])}"><summary>'
@@ -209,16 +250,16 @@ def render_html(report, meta, live=False):
                         f'<li><b>{html_escape(d.get("kind",""))}</b> <code>{html_escape(d.get("path",""))}</code></li>'
                         for d in diffs) + '</ul>')
                 else:
-                    out.append('<p class="muted">No property differences reported.</p>')
+                    out.append(f'<p class="muted">{t("No property differences reported.")}</p>')
                 if live:
-                    out.append(f'<button type="button" class="review" data-resource="{i}:{j}">Review live differences</button>'
+                    out.append(f'<button type="button" class="review" data-resource="{i}:{j}">{t("Review live differences")}</button>'
                                '<div class="review-panel" aria-live="polite"></div>')
-                out.append(f'<p><a href="#overview">Back to stack overview</a></p></details>')
+                out.append(f'<p><a href="#overview">{t("Back to stack overview")}</a></p></details>')
             out.append('</div>')
         if not resources:
-            out.append('<p>No resources inventoried.</p>')
+            out.append(f'<p>{t("No resources inventoried.")}</p>')
         out.append('</section>')
-    out.append('<footer>Generated locally by CFN Drift Manager · Audit snapshot. Live reviews recheck AWS before any action.</footer></main>')
+    out.append(f'<footer>{t("Generated locally by CFN Drift Manager · Audit snapshot. Live reviews recheck AWS before any action.")}</footer></main>')
     if not live:
         out.append('<script>' + NAV_SCRIPT + '</script>')
     out.append('</body></html>')

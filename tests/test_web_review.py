@@ -199,7 +199,7 @@ class ReviewTests(unittest.TestCase):
             for text in ('class="console-topbar"', 'id="console-sidebar"', 'id="toggle-sidebar"',
                          'class="workspace"', 'id="page-title"', 'id="stack-filter"',
                          'id="stack-status-filter"', 'data-stack-name="demo"', 'data-stack-status="DRIFTED"',
-                         'class="findings-grid"', 'class="btn-primary" id="run-audit"'):
+                         'id="findings-browser"', 'class="btn-primary" id="run-audit"'):
                 self.assertIn(text, html)
             # The controls retain their IDs for the existing browser actions.
             self.assertEqual(html.count('id="aws-profile"'), 1)
@@ -208,6 +208,40 @@ class ReviewTests(unittest.TestCase):
             self.assertNotIn('id="console-sidebar"', static)
             self.assertNotIn('id="stack-filter"', static)
             self.assertIn('href="#resource-0-0">1</a>', static)
+
+    def test_spanish_console_and_findings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = self.session(tmp)
+            html = s.page("es")
+            for text in ('lang="es"', 'Ejecutar auditoría', 'Descargar PDF', 'Hallazgos por estado',
+                         'Buscar hallazgos', 'Planificar y reparar', 'Verificar recurso',
+                         'data-finding-group="modified"', 'data-finding-stack="0"', 'id="finding-next"',
+                         'href="#resource-0-0"', 'AWS::SQS::Queue', '/VisibilityTimeout'):
+                self.assertIn(text,html)
+            self.assertIn('value="es" selected',html)
+            english = s.page("en")
+            self.assertIn("Download PDF", english)
+            self.assertIn("Findings by status",english)
+
+    def test_pdf_full_snapshot_in_both_languages(self):
+        from cfn_drift.pdf_report import render_pdf
+        from io import BytesIO
+        report = copy.deepcopy(REPORT)
+        report[0]["resources"][0]["differences"][0]["actual"] = "do-not-export-secret"
+        for lang in ("en","es"):
+            pdf=render_pdf(report,metadata("test","us-east-1","demo"),lang)
+            self.assertTrue(pdf.startswith(b"%PDF"))
+            self.assertTrue(pdf.rstrip().endswith(b"%%EOF"))
+            try:
+                from pypdf import PdfReader
+            except ImportError:
+                continue
+            text = "\n".join(p.extract_text() for p in PdfReader(BytesIO(pdf)).pages)
+            self.assertIn("Queue",text)
+            self.assertIn("Other",text)
+            self.assertIn("/VisibilityTimeout",text)
+            self.assertNotIn("do-not-export-secret",text)
+            self.assertIn("Inventario de recursos" if lang=="es" else "Resource inventory",text)
 
 
 if __name__ == "__main__":

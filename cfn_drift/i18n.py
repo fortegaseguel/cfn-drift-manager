@@ -1,0 +1,91 @@
+"""Console and report translations. AWS identifiers and raw evidence stay unchanged."""
+import re
+from html import escape, unescape
+
+ES = {
+    "Language": "Idioma", "AWS profile": "Perfil AWS", "Default credential chain": "Cadena de credenciales predeterminada",
+    "Region": "Región", "Profile": "Perfil", "Scope": "Alcance", "Generated (UTC)": "Generado (UTC)",
+    "CloudFormation drift": "Drift de CloudFormation", "CloudFormation drift audit": "Auditoría de drift de CloudFormation",
+    "Toggle navigation": "Alternar navegación", "Console navigation": "Navegación de la consola",
+    "Audit": "Auditoría", "Plan & Repair": "Planificar y reparar", "Verify": "Verificar", "Investigate": "Investigar",
+    "Local session": "Sesión local", "Reports and template proposals stay on this machine.": "Los informes y propuestas de templates permanecen en este equipo.",
+    "Audit stacks": "Auditar stacks", "Audit configuration": "Configuración de auditoría", "Stack name, ARN or all": "Nombre del stack, ARN o all",
+    "Run audit": "Ejecutar auditoría", "Cancel audit": "Cancelar auditoría", "Audit progress": "Progreso de auditoría",
+    "Verify resource": "Verificar recurso", "Stack": "Stack", "Logical ID": "ID lógico", "Stack name or ARN": "Nombre del stack o ARN",
+    "Resource logical ID": "ID lógico del recurso", "Investigate deletion": "Investigar eliminación",
+    "SQS only. CloudTrail Event History covers the last 90 days. Historical Logs Insights queries may incur charges.": "Solo SQS. El historial de eventos de CloudTrail cubre los últimos 90 días. Las consultas históricas de Logs Insights pueden generar cargos.",
+    "CloudWatch log group (optional)": "Grupo de logs de CloudWatch (opcional)", "UTC date": "Fecha UTC",
+    "Accept possible Logs Insights charges": "Aceptar posibles cargos de Logs Insights", "Latest report": "Último informe",
+    "No audit yet": "Sin auditoría previa", "All non-deleted stacks in selected region": "Todos los stacks no eliminados de la región seleccionada",
+    "Executive summary": "Resumen ejecutivo", "Stacks": "Stacks", "Resources": "Recursos", "In sync": "Sin diferencias",
+    "Drifted / Modified": "Desviados / Modificados", "Deleted": "Eliminados", "Not verified / other": "No verificados / Otros",
+    "Stack errors": "Errores de stack", "Stack results": "Resultados por stack",
+    "Run an audit to populate this inventory.": "Ejecuta una auditoría para completar este inventario.",
+    "No stacks were returned. No compliance conclusion can be made.": "No se encontraron stacks. No se puede concluir que estén sincronizados.",
+    "Stack overview": "Resumen de stacks", "Status": "Estado", "Other": "Otros", "Search stacks": "Buscar stacks",
+    "Search stacks…": "Buscar stacks…", "Filter by stack status": "Filtrar por estado del stack",
+    "All statuses": "Todos los estados", "Drifted": "Con drift", "Review": "Revisar", "Audit error": "Error de auditoría",
+    "Findings by status": "Hallazgos por estado", "Resource inventory": "Inventario de recursos",
+    "No property differences reported.": "No se informaron diferencias de propiedades.", "Review live differences": "Revisar diferencias en AWS",
+    "Back to stack overview": "Volver al resumen de stacks", "No resources inventoried.": "No se inventariaron recursos.",
+    "Generated locally by CFN Drift Manager · Audit snapshot. Live reviews recheck AWS before any action.": "Generado localmente por CFN Drift Manager · Instantánea de auditoría. La revisión en vivo vuelve a comprobar AWS antes de actuar.",
+    "Download PDF": "Descargar PDF", "Downloading PDF…": "Descargando PDF…", "PDF downloaded.": "PDF descargado.",
+    "Search findings": "Buscar hallazgos", "Stack, resource, type or property…": "Stack, recurso, tipo o propiedad…",
+    "Resource type": "Tipo de recurso", "Resource": "Recurso", "Differences": "Diferencias", "All resources": "Todos los recursos",
+    "All stacks": "Todos los stacks", "Filter by finding status": "Filtrar por estado del hallazgo",
+    "Filter by stack": "Filtrar por stack", "No matching findings.": "No hay hallazgos que coincidan.",
+    "Clear filters": "Limpiar filtros", "Showing {shown} of {total}": "Mostrando {shown} de {total}",
+    "Page {page} of {pages}": "Página {page} de {pages}", "Previous": "Anterior", "Next": "Siguiente",
+    "Resource identifiers": "Identificadores del recurso", "Reported differences": "Diferencias informadas",
+    "Page": "Página", "Complete audit snapshot": "Instantánea completa de auditoría",
+    "CloudFormation checks explicitly declared properties for supported resources. IN_SYNC does not guarantee application health or absence of undeclared differences. Unknown, unchecked and unsupported resources require review. Property values are intentionally omitted; the inventory includes reported property paths and change kinds.": "CloudFormation comprueba las propiedades declaradas explícitamente de los recursos compatibles. IN_SYNC no garantiza la salud de la aplicación ni la ausencia de diferencias no declaradas. Los recursos desconocidos, no verificados o no compatibles requieren revisión. Los valores de propiedades se omiten intencionalmente; se incluyen las rutas y tipos de cambio informados.",
+    "not reported": "no informado", "Request failed": "La solicitud falló", "Stack expected": "Esperado por el stack", "AWS actual": "Real en AWS",
+    "Refreshing resource from AWS…": "Consultando recurso en AWS…", "Live status": "Estado actual", "Original template": "Template original",
+    "No property differences returned by the current detection.": "La detección actual no devolvió diferencias de propiedades.",
+    "Original deployed resource definition": "Definición original del recurso desplegado",
+    "Keep template · plan AWS repair": "Conservar template · planificar reparación en AWS",
+    "Keep AWS reality · propose template": "Conservar realidad de AWS · proponer template",
+    "Preparing fresh plan…": "Preparando un plan actualizado…", "Type confirmation": "Escribir confirmación",
+    "Apply to AWS": "Aplicar en AWS", "Save candidate template": "Guardar template candidato",
+    "Prepare a new plan before retrying.": "Prepara un nuevo plan antes de reintentar.",
+    "Type {confirmation} to confirm:": "Escribe {confirmation} para confirmar:",
+    "Switch AWS profile? The current audit view and pending plans will be cleared.": "¿Cambiar perfil AWS? Se limpiarán la vista de auditoría y los planes pendientes.",
+    "Cancelling audit…": "Cancelando auditoría…", "Working…": "Procesando…",
+    "Confirm possible Logs Insights charges first.": "Primero confirma los posibles cargos de Logs Insights.",
+    "Restore AWS to template": "Restaurar AWS según el template",
+    "Only supported SQS adapters can apply changes. State is rechecked before writing.": "Solo los adaptadores SQS compatibles pueden aplicar cambios. El estado se vuelve a comprobar antes de escribir.",
+    "Adopt AWS reality": "Adoptar la realidad de AWS",
+    "Saves a NEW JSON template candidate locally. Does not deploy or edit your source repository.": "Guarda un NUEVO template candidato JSON local. No despliega ni modifica el repositorio fuente.",
+    "Repair attempted; verification result below.": "Reparación intentada; resultado de verificación a continuación.",
+    "Candidate saved locally. Review and deploy through your normal CloudFormation workflow.": "Candidato guardado localmente. Revisa y despliega mediante tu flujo habitual de CloudFormation.",
+    "Discovering stacks": "Descubriendo stacks", "Listing resources": "Listando recursos", "Starting drift detection": "Iniciando detección de drift",
+    "Waiting for CloudFormation": "Esperando CloudFormation", "Fetching drift results": "Obteniendo resultados de drift",
+    "Stack processed": "Stack procesado", "Stack error": "Error de stack", "Writing report": "Escribiendo informe",
+    "Ready": "Listo", "Cancelling audit locally…": "Cancelando auditoría localmente…",
+    "Audit cancelled. No incomplete report saved. AWS detections already started may continue.": "Auditoría cancelada. No se guardó un informe incompleto. Las detecciones iniciadas en AWS pueden continuar.",
+}
+
+
+def language(value):
+    return "es" if value == "es" else "en"
+
+
+def tr(lang, text):
+    return ES.get(text, text) if lang == "es" else text
+
+
+def static_markup(lang, markup):
+    """Translate only trusted UI markup before inserting any AWS data."""
+    if lang != "es":
+        return markup
+    def text(match):
+        raw = match.group(1)
+        stripped = raw.strip()
+        translated = tr(lang, unescape(stripped))
+        if translated == unescape(stripped):
+            return match.group(0)
+        return ">" + raw.replace(stripped, escape(translated), 1) + "<"
+    def attr(match):
+        return match.group(1) + '="' + escape(tr(lang, unescape(match.group(2))), quote=True) + '"'
+    markup = re.sub(r">([^<>]+)<", text, markup)
+    return re.sub(r'(aria-label|placeholder|title)="([^"]*)"', attr, markup)
