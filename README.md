@@ -1,0 +1,81 @@
+# CFN Drift Manager
+
+Personal, provider-native CLI for auditing CloudFormation drift, investigating SQS queue deletions, and selectively repairing missing dead-letter queues without redeploying the stack.
+
+**Status:** v0.1.0 (initial MVP). Audit supports all resource types exposed by CloudFormation; remediation is intentionally limited to SQS DLQ recreation and tag-only discrepancies. Not a general-purpose auto-repair engine.
+
+## Install
+
+Requirements: Python 3.10+, AWS CLI v2 on PATH, configured AWS credentials and PyYAML. No credentials are stored by this application. Use a virtual environment:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install .
+cfn-drift --help
+```
+
+## Examples
+
+```bash
+cfn-drift audit --profile my-profile --region us-east-1 --stack my-stack
+cfn-drift audit --profile my-profile --region us-east-1 --all
+cfn-drift verify --profile my-profile --region us-east-1 --stack my-stack --resource MyDLQ
+cfn-drift investigate --profile my-profile --region us-east-1 --stack my-stack --resource MyDLQ
+cfn-drift investigate --profile my-profile --region us-east-1 --stack my-stack --resource MyDLQ --log-group my-cloudtrail-logs --since 2026-01-01
+cfn-drift plan --profile my-profile --region us-east-1 --stack my-stack --resource MyDLQ
+cfn-drift repair --profile my-profile --region us-east-1 --stack my-stack --resource MyDLQ
+cfn-drift repair --profile my-profile --region us-east-1 --stack my-stack --resource MyDLQ --apply
+```
+
+All commands require an explicit AWS region. The profile is optional; if omitted the AWS CLI credential chain applies. A repair previews the exact plan by default. The final command permits writes only after typing the account/region/queue name in an interactive terminal. The plan is recalculated immediately before applying it; any discrepancy aborts.
+
+## Audit
+
+- Fresh stack drift detection with bounded polling and recursive audit of nested stacks.
+- All supported resources and states reported, including unsupported/not-checked states.
+- JSON output, suitable for scripting; redirect to a protected local report directory if needed.
+- Audit reports omit actual/expected property values by default to avoid exposing secrets.
+- Exit status: 0 for synchronized audit/verification or successful preview; 2 for incomplete/non-synchronized audit or verification; 1 for a command failure.
+
+CloudFormation checks explicitly declared properties only. An IN_SYNC status does not prove that every default, policy, or runtime behavior is correct.
+
+## Investigation
+
+CloudTrail Event History covers the last 90 days. An explicit CloudTrail CloudWatch log group plus UTC start date enables historical Logs Insights queries, subject to retention and delivery. **These queries incur scan charges.** No historical S3 scan yet. A recorded IAM principal identifies credentials, not necessarily a physical person. Logs may contain sensitive identity and network metadata; do not commit outputs.
+
+## Repair safety model
+
+- Only SQS resources are writable in v0.1.0.
+- Recreates a deleted DLQ only if an existing same-stack source queue references its original ARN. No source queue, SNS subscription, or ECS service is modified.
+- Retrieves the deployed template and stack parameters/tags. Supported template intrinsics: Ref to known values, Fn::Sub. Unresolved or unsupported expressions fail closed.
+- Uses original queue name, declared attributes and tags. Rechecks queue existence, current account, stable stack state, and resource drift before creation.
+- Tag-only reconciliation adds or restores declared tags; it refuses to remove external tags or reconcile other property changes.
+- Checks source/DLQ association and reruns resource drift detection; no automatic rollback or deletion is attempted if verification fails.
+- Non-interactive execution cannot apply a repair. There is **no force override** and no automatic deletion, replacement, stack update, or message purge.
+- Recreating a queue never restores previously deleted messages. Separate queue policies, permissions, monitoring, service integrations, and actual message handling still need independent verification. A manually recreated resource may lack AWS-managed tags, even if drift is IN_SYNC.
+
+## Permissions
+
+Use a read-only audit role for listing/describing stacks/resources, retrieving templates, drift detection, SQS read APIs, STS identity and CloudTrail lookup. Historical investigation additionally needs Logs Insights start/get query permissions. For repair, assume a separately scoped role with sqs:CreateQueue and sqs:TagQueue restricted to intended queues; never grant broad delete or purge permissions just to use this tool. AWS service-side calls during drift detection may require additional read permissions for each resource type.
+
+## Development
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+Mocked tests exercise plan-only behavior, safe DLQ selection, state changes, access errors, and post-repair verification. No AWS credentials are needed. Test the first live repair in a disposable non-production stack before relying on it in production.
+
+## Roadmap
+
+- Drift-aware CloudFormation change set preview (REVERT_DRIFT), explicit approval after full impact review.
+- Policy/attribute repairs via dedicated allowlisted adapters, SNS and CloudWatch next.
+- S3 historical CloudTrail investigations with bounded date ranges.
+- Structured reports, multi-profile/region inventory, scheduled read-only audits.
+- Reusable integration interface for deployment systems.
+
+References:
+- [CloudFormation drift detection](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-stack-drift.html)
+- [Drift-aware change sets](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/drift-aware-change-sets.html)
+- [SQS CloudTrail logging](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/logging-using-cloudtrail.html)
