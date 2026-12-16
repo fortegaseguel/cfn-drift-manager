@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch, Mock
 
-from cfn_drift.cli import audit, main, Failure
+from cfn_drift.cli import audit, main, parse, Failure
 from cfn_drift.reporting import (
     inventory, metadata, render_html, render_markdown, report_path, write_report,
 )
@@ -106,11 +106,25 @@ class ReportTests(unittest.TestCase):
             {"StackId": "root", "StackStatus": "UPDATE_IN_PROGRESS"},
             {"StackId": "deleted", "StackStatus": "DELETE_COMPLETE"},
         ]}
-        with patch("cfn_drift.cli.AWS", return_value=fake), patch("cfn_drift.cli.audit", return_value=[]) as run:
-            with contextlib.redirect_stdout(io.StringIO()):
-                code = main(["audit", "--region", "us-east-1", "--all", "--format", "json"])
-            self.assertEqual([c.args[1] for c in run.call_args_list], ["root", "nested"])
-            self.assertEqual(code, 2)
+        for flag in (["--stack", "all"], ["--all"]):
+            with self.subTest(flag=flag), patch("cfn_drift.cli.AWS", return_value=fake), patch("cfn_drift.cli.audit", return_value=[]) as run:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    code = main(["audit", "--region", "us-east-1", *flag, "--format", "json"])
+                self.assertEqual([c.args[1] for c in run.call_args_list], ["root", "nested"])
+                self.assertEqual(code, 2)
+
+    def test_stack_all_scope(self):
+        self.assertTrue(parse(["audit", "--region", "us-east-1", "--stack", "all"]).all)
+        self.assertEqual(parse(["audit", "--region", "us-east-1", "--stack", "demo"]).stack, "demo")
+        self.assertEqual(parse(["verify", "--region", "us-east-1", "--stack", "all", "--resource", "Queue"]).stack, "all")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "all.html"
+            fake = Mock()
+            fake.call.return_value = {"StackSummaries": [{"StackId": "root", "StackStatus": "CREATE_COMPLETE"}]}
+            with patch("cfn_drift.cli.AWS", return_value=fake), patch("cfn_drift.cli.audit", return_value=REPORT):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    main(["audit", "--region", "us-east-1", "--stack", "all", "--report", str(path), "--report-only"])
+            self.assertIn("All non-deleted stacks in selected region", path.read_text())
 
 
 if __name__ == "__main__":

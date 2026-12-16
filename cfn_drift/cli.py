@@ -320,8 +320,8 @@ def parse(argv=None):
         p.add_argument("--region", required=True)
         if name == "audit":
             g = p.add_mutually_exclusive_group(required=True)
-            g.add_argument("--stack")
-            g.add_argument("--all", action="store_true")
+            g.add_argument("--stack", metavar="NAME|ARN|all", help="Stack name, ARN, or all stacks")
+            g.add_argument("--all", action="store_true", help="Alias for --stack all")
             p.add_argument("--format", choices=("auto", "table", "json"), default="auto",
                            help="Auto: table on terminals, JSON when piped")
             view = p.add_mutually_exclusive_group()
@@ -341,6 +341,9 @@ def parse(argv=None):
         if name == "repair":
             p.add_argument("--apply", action="store_true", help="Allow writes after typed confirmation")
     args = parser.parse_args(argv)
+    if args.cmd == "audit" and args.stack == "all":
+        args.stack = None
+        args.all = True
     if args.cmd == "audit" and args.format == "json" and (args.interactive or args.pager or args.drift_only):
         parser.error("JSON output cannot be combined with terminal view options")
     if args.cmd == "audit" and args.report_only:

@@ -2,7 +2,7 @@
 
 Personal, provider-native CLI for auditing CloudFormation drift, investigating SQS queue deletions, and selectively repairing missing dead-letter queues without redeploying the stack.
 
-**Status:** v0.3.0. Audit supports all resource types exposed by CloudFormation; remediation is intentionally limited to SQS DLQ recreation and tag-only discrepancies. Not a general-purpose auto-repair engine.
+**Status:** v0.3.1. Audit supports all resource types exposed by CloudFormation; remediation is intentionally limited to SQS DLQ recreation and tag-only discrepancies. Not a general-purpose auto-repair engine.
 
 ## Install
 
@@ -19,7 +19,7 @@ cfn-drift --help
 
 ```bash
 cfn-drift audit --profile my-profile --region us-east-1 --stack my-stack
-cfn-drift audit --profile my-profile --region us-east-1 --all
+cfn-drift audit --profile my-profile --region us-east-1 --stack all
 cfn-drift verify --profile my-profile --region us-east-1 --stack my-stack --resource MyDLQ
 cfn-drift investigate --profile my-profile --region us-east-1 --stack my-stack --resource MyDLQ
 cfn-drift investigate --profile my-profile --region us-east-1 --stack my-stack --resource MyDLQ --log-group my-cloudtrail-logs --since 2026-01-01
@@ -27,6 +27,8 @@ cfn-drift plan --profile my-profile --region us-east-1 --stack my-stack --resour
 cfn-drift repair --profile my-profile --region us-east-1 --stack my-stack --resource MyDLQ
 cfn-drift repair --profile my-profile --region us-east-1 --stack my-stack --resource MyDLQ --apply
 ```
+
+For audit, use `--stack all` to audit all non-deleted stacks in the selected region. The original `--all` flag remains accepted as an alias. To audit a single stack literally named `all`, pass its full stack ARN. Other commands require a specific stack.
 
 All commands require an explicit AWS region. The profile is optional; if omitted the AWS CLI credential chain applies. A repair previews the exact plan by default. The final command permits writes only after typing the account/region/queue name in an interactive terminal. The plan is recalculated immediately before applying it; any discrepancy aborts.
 
@@ -38,10 +40,10 @@ the same read-only audit report; they do not execute repairs.
 
 ```bash
 cfn-drift audit --profile my-profile --region us-east-1 --stack my-stack
-cfn-drift audit --profile my-profile --region us-east-1 --all --drift-only
-cfn-drift audit --profile my-profile --region us-east-1 --all --pager
-cfn-drift audit --profile my-profile --region us-east-1 --all --interactive
-cfn-drift audit --profile my-profile --region us-east-1 --all --format json
+cfn-drift audit --profile my-profile --region us-east-1 --stack all --drift-only
+cfn-drift audit --profile my-profile --region us-east-1 --stack all --pager
+cfn-drift audit --profile my-profile --region us-east-1 --stack all --interactive
+cfn-drift audit --profile my-profile --region us-east-1 --stack all --format json
 ```
 
 In the full-screen explorer: arrow keys or j/k move through resources; Page Up/Down
@@ -61,11 +63,11 @@ or a Markdown document suitable for internal documentation:
 # One stack, with a named output file
 cfn-drift audit --profile my-profile --region us-east-1 --stack my-stack --report reports/my-stack.html --report-only
 # All non-deleted stacks in this profile and region
-cfn-drift audit --profile my-profile --region us-east-1 --all --report reports/account-audit.html --report-only
+cfn-drift audit --profile my-profile --region us-east-1 --stack all --report reports/account-audit.html --report-only
 # Automatic timestamped HTML filename, plus the terminal view
-cfn-drift audit --profile my-profile --region us-east-1 --all --report
+cfn-drift audit --profile my-profile --region us-east-1 --stack all --report
 # Markdown export
-cfn-drift audit --profile my-profile --region us-east-1 --all --report reports/audit.md --report-only
+cfn-drift audit --profile my-profile --region us-east-1 --stack all --report reports/audit.md --report-only
 ```
 
 HTML reports open in any browser and include a print stylesheet (Print / Save as PDF).
@@ -99,7 +101,7 @@ CloudTrail Event History covers the last 90 days. An explicit CloudTrail CloudWa
 
 ## Repair safety model
 
-- Only SQS resources are writable in v0.3.0.
+- Only SQS resources are writable in v0.3.1.
 - Recreates a deleted DLQ only if an existing same-stack source queue references its original ARN. No source queue, SNS subscription, or ECS service is modified.
 - Retrieves the deployed template and stack parameters/tags. Supported template intrinsics: Ref to known values, Fn::Sub. Unresolved or unsupported expressions fail closed.
 - Uses original queue name, declared attributes and tags. Rechecks queue existence, current account, stable stack state, and resource drift before creation.
