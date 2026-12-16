@@ -3,6 +3,22 @@ import re
 from html import escape, unescape
 
 ES = {
+    "Browse environment templates": "Explorar templates del ambiente",
+    "AWS account": "Cuenta AWS",
+    "Scan limit reached; inventory is incomplete.": "Se alcanzó el límite de búsqueda; el inventario está incompleto.",
+    "AWS stack listing unavailable": "No se pudo listar los stacks de AWS",
+    "{count} templates · {excluded} files in other environments · {unreadable} non-template/unreadable files skipped": "{count} templates · {excluded} archivos de otros ambientes · {unreadable} archivos inválidos u omitidos",
+    "Search template or stack": "Buscar template o stack",
+    "Project": "Proyecto", "All projects": "Todos los proyectos",
+    "Stack match": "Coincidencia con stack", "All templates": "Todos los templates",
+    "Name match": "Coincidencia de nombre", "No name match": "Sin coincidencia de nombre",
+    "Template": "Template", "Environment": "Ambiente", "Actions": "Acciones",
+    "Review template": "Revisar template", "Full local template": "Template local completo",
+    "Stack to compare": "Stack a comparar", "Choose a stack": "Seleccionar stack",
+    "Audited": "Auditado", "Compare / audit stack": "Comparar / auditar stack",
+    "Run the audit, then return to the template inventory to compare.": "Ejecuta la auditoría y vuelve al inventario de templates para comparar.",
+    "Choose the AWS account environment first": "Primero configura el ambiente de la cuenta AWS",
+
     "Use AWS values for conflicting local literals": "Usar valores AWS en literales locales en conflicto",
     "Conflicting local literals will be replaced in the candidate only.": "Los literales locales en conflicto se reemplazarán únicamente en el candidato.",
 

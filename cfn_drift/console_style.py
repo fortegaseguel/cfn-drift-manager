@@ -111,3 +111,14 @@ CONSOLE_CSS += """
 .console #source-root{min-width:220px;width:100%}
 @media(max-width:1000px){.console .threeway-grid{grid-template-columns:1fr}}
 """
+
+CONSOLE_CSS += """
+.console #source-catalog{margin-top:14px}
+.console #source-catalog .table-wrap{overflow:auto}
+.console #source-catalog td{vertical-align:top;overflow-wrap:anywhere}
+.console #source-catalog .table-controls{padding:10px 0}
+.console #source-catalog .source-actions{align-items:center}
+.console .source-catalog-detail{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
+.console .source-catalog-detail select{max-width:100%;min-width:0}
+.console .source-catalog-detail pre{max-height:420px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+"""

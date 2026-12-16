@@ -184,11 +184,98 @@ async function prepare(direction,key,panel){
 document.querySelectorAll('button.review').forEach(b=>b.addEventListener('click',()=>review(b)));
 document.querySelectorAll('button.source-stack').forEach(b=>b.addEventListener('click',()=>stackSource(b)));
 const sourceConfig=document.getElementById('save-source');
+document.getElementById('source-env').addEventListener('change',event=>{event.target.dataset.changed='true';});
+const browseSource=document.getElementById('browse-source');
+const catalogPanel=document.getElementById('source-catalog');
+async function browseTemplates(){
+  browseSource.disabled=true;catalogPanel.replaceChildren(el('p',t('Searching local templates…')));
+  try{
+    const data=await api('source-catalog',null);
+    catalogPanel.replaceChildren();
+    catalogPanel.append(el('p',t('AWS account')+': '+data.account+' · '+t(data.environment)+' · '+data.root));
+    if(data.status==='environment_required'){
+      catalogPanel.append(el('p',t('Choose the AWS account environment first'),'error'));return;
+    }
+    if(data.status==='scan_limit')catalogPanel.append(el('p',t('Scan limit reached; inventory is incomplete.'),'error'));
+    if(data.stack_list_error)catalogPanel.append(el('p',t('AWS stack listing unavailable')+': '+data.stack_list_error,'error'));
+    catalogPanel.append(el('p',t('{count} templates · {excluded} files in other environments · {unreadable} non-template/unreadable files skipped',{count:data.templates.length,excluded:data.excluded,unreadable:data.unreadable}),'muted'));
+    const search=el('input');search.type='search';search.placeholder=t('Search template or stack');
+    const project=el('select');project.setAttribute('aria-label',t('Project'));
+    const all=el('option',t('All projects'));all.value='';project.append(all);
+    for(const name of [...new Set(data.templates.map(x=>x.project))].sort()){
+      const option=el('option',name);option.value=name;project.append(option);
+    }
+    const filter=el('select');filter.setAttribute('aria-label',t('Stack match'));
+    for(const [value,label] of [['all','All templates'],['matched','Name match'],['unmatched','No name match']]){
+      const opt=el('option',t(label));opt.value=value;filter.append(opt);
+    }
+    const controls=el('div',undefined,'table-controls');controls.append(search,project,filter);
+    const rows=el('tbody'),table=el('table'),header=el('thead'),tr=el('tr');
+    for(const label of ['Project','Template','Environment','Resources','Stack match','Actions'])tr.append(el('th',t(label)));
+    header.append(tr);table.append(header,rows);
+    const wrapper=el('div',undefined,'table-wrap');wrapper.append(table);
+    const paging=el('div',undefined,'source-actions'),count=el('span'),prev=actionButton(t('Previous'),()=>{page--;paint();}),next=actionButton(t('Next'),()=>{page++;paint();});
+    paging.append(prev,count,next);
+    const detail=el('div',undefined,'source-catalog-detail');
+    catalogPanel.append(controls,wrapper,paging,detail);let page=0;
+    function paint(){
+      const q=search.value.toLowerCase().trim();
+      const match=data.templates.filter(row=>(!project.value||row.project===project.value)&&
+        (filter.value==='all'||(filter.value==='matched')===Boolean(row.matches.length))&&
+        [row.path,row.project,...row.matches].join(' ').toLowerCase().includes(q));
+      const pages=Math.max(1,Math.ceil(match.length/25));page=Math.min(Math.max(0,page),pages-1);
+      rows.replaceChildren();
+      for(const row of match.slice(page*25,page*25+25)){
+        const tr=el('tr');tr.append(el('td',row.project),el('td',row.path),el('td',row.environments.map(value=>t(value)).join(', ')),el('td',String(row.resource_count)),el('td',row.matches.join(', ')||t('No name match')));
+        const actions=el('td');actions.append(actionButton(t('Review template'),()=>showTemplate(row,detail,data.stacks)));tr.append(actions);rows.append(tr);
+      }
+      count.textContent=t('Page {page} of {pages}',{page:page+1,pages})+' · '+t('Showing {shown} of {total}',{shown:Math.min(25,Math.max(0,match.length-page*25)),total:match.length});
+      prev.disabled=page===0;next.disabled=page+1>=pages;
+    }
+    for(const input of [search,project,filter])input.addEventListener(input===search?'input':'change',()=>{page=0;paint();});
+    paint();
+  }catch(e){catalogPanel.replaceChildren(el('p',e.message,'error'));}
+  finally{browseSource.disabled=false;}
+}
+async function showTemplate(row,panel,stacks){
+  panel.replaceChildren(el('h3',row.path),el('p',t('Working…')));
+  panel.scrollIntoView({block:'nearest'});
+  try{
+    const data=await api('source-file',null,{path:row.path});
+    panel.replaceChildren(el('h3',row.path));
+    const select=el('select');select.setAttribute('aria-label',t('Stack to compare'));
+    const none=el('option',t('Choose a stack'));none.value='';select.append(none);
+    for(const stack of stacks){
+      const opt=el('option',stack.name+(stack.audit_key!==null?' · '+t('Audited'):''));
+      opt.value=stack.name;if(row.matches.length===1&&row.matches[0]===stack.name)opt.selected=true;select.append(opt);
+    }
+    const compare=actionButton(t('Compare / audit stack'),async()=>{
+      const chosen=stacks.find(stack=>stack.name===select.value);if(!chosen)return;
+      if(chosen.audit_key!==null){
+        const b=document.querySelector('button.source-stack[data-source-stack="'+chosen.audit_key+'"]');
+        if(b){location.hash='stack-'+chosen.audit_key;selectTab('repair');await stackSource(b,row.path);b.scrollIntoView({block:'center'});}
+      }else{
+        selectTab('audit');location.hash='audit-menu';document.getElementById('audit-stack').value=chosen.stack;
+        document.getElementById('audit-menu').scrollIntoView({block:'start'});
+        document.getElementById('audit-status').textContent=t('Run the audit, then return to the template inventory to compare.');
+      }
+    });
+    compare.disabled=!select.value;select.addEventListener('change',()=>compare.disabled=!select.value);
+    const controls=el('div',undefined,'source-actions');controls.append(select,compare);panel.append(controls);
+    const resources=el('details');resources.open=true;resources.append(el('summary',t('Resources')+' ('+Object.keys(data.template.Resources).length+')'));
+    for(const [id,value] of Object.entries(data.template.Resources)){
+      const item=el('details');item.append(el('summary',id+' · '+(value?.Type||'')),el('pre',fmt(value)));resources.append(item);
+    }
+    const full=el('details');full.append(el('summary',t('Full local template')),el('pre',fmt(data.template)));
+    panel.append(resources,full);
+  }catch(e){panel.replaceChildren(el('p',e.message,'error'));}
+}
+browseSource.addEventListener('click',browseTemplates);
 sourceConfig.addEventListener('click',async()=>{
   sourceConfig.disabled=true;
   const status=document.getElementById('source-status');
   try{
-    await api('source-config',null,{root:document.getElementById('source-root').value,environment:document.getElementById('source-env').value});
+    await api('source-config',null,{root:document.getElementById('source-root').value,environment:document.getElementById('source-env').value,reset_environment:document.getElementById('source-env').dataset.changed==='true'});
     location.reload();
   }catch(e){status.textContent=e.message;sourceConfig.disabled=false;}
 });
@@ -220,6 +307,7 @@ tabLinks.forEach(link=>link.addEventListener('click',()=>selectTab(link.dataset.
 window.addEventListener('popstate',()=>{selectTab(tabFromHash());openTarget();});
 const hash=location.hash;
 selectTab(tabFromHash());
+if(!browseSource.disabled&&!document.getElementById('source-menu').hidden)browseTemplates();
 const menuToggle=document.getElementById('toggle-sidebar');
 menuToggle.addEventListener('click',()=>{
   const hidden=document.body.classList.toggle('sidebar-collapsed');
@@ -608,15 +696,60 @@ class ReviewSession:
             new_root = source.root_path(value) if value.strip() else None
             if new_root:
                 account, _ = self.source_identity()
-                if env == "auto":
-                    self.account_env[account] = "auto"
-                else:
+                if env != "auto":
                     self.account_env[account] = env
+                elif self.last_accounts.get(self.aws.profile) == account and data.get("reset_environment") is True:
+                    self.account_env[account] = "auto"
             self.source_root = new_root
             self.bindings.clear()
             self.plans.clear()
             self.revision = secrets.token_urlsafe(12)
             return {"configured": bool(new_root)}
+        if action in ("source-catalog", "source-file"):
+            if not self.source_root:
+                raise ReviewError("Link a local template directory first")
+            account, env = self.source_identity()
+            context = {"account": account, "environment": env, "root": str(self.source_root)}
+            if action == "source-file":
+                if env == "auto":
+                    raise ReviewError("Choose the AWS account environment first")
+                path = source.checked_file(self.source_root, data.get("path"))
+                relative = path.relative_to(self.source_root)
+                if source.env_score(relative, env) is None:
+                    raise ReviewError("Selected template belongs to a different environment")
+                return {**context, "path": relative.as_posix(),
+                        "template": source.load_file(self.source_root, relative.as_posix(), self.cli.TemplateLoader)}
+            result = source.catalog(self.source_root, env, self.cli.TemplateLoader)
+            stacks = {}
+            # The last audit is authoritative for its own snapshot only.
+            for i, entry in enumerate(self.report):
+                stack = entry["stack"]
+                if stack.startswith("arn:") and stack.split(":")[4] != account:
+                    continue
+                stacks.setdefault(source.stack_name(stack), {"name": source.stack_name(stack), "stack": stack,
+                                       "audit_key": str(i), "status": "AUDITED"})
+            if env != "auto":
+                try:
+                    summaries = self.aws.call("cloudformation", "list-stacks").get("StackSummaries", [])
+                    for summary in summaries:
+                        if summary.get("StackStatus") == "DELETE_COMPLETE":
+                            continue
+                        arn, name = summary["StackId"], summary["StackName"]
+                        if arn.startswith("arn:") and arn.split(":")[4] != account:
+                            continue
+                        row = stacks.setdefault(name, {"name": name, "audit_key": None})
+                        if row.get("stack", "").startswith("arn:") and row["stack"] != arn:
+                            row["audit_key"] = None
+                        row.update(stack=arn, status=summary["StackStatus"])
+                except (OSError, self.cli.Failure, KeyError, TypeError) as exc:
+                    result["stack_list_error"] = str(exc)
+            stack_rows = sorted(stacks.values(), key=lambda item: item["name"].casefold())
+            for row in result["templates"]:
+                relative = Path(row["path"])
+                ranked = [(source.match_score(relative, item["name"]), item["name"]) for item in stack_rows]
+                best = max((score for score, _ in ranked), default=0)
+                row["matches"] = [name for score, name in ranked if score and score == best]
+            return {**context, **result, "stacks": stack_rows}
         if action in ("source-stack", "source-bind"):
             entry = self.stack_entry(data.get("key"))
             stack = entry["stack"]
@@ -805,7 +938,9 @@ class ReviewSession:
                        f'<label class="field"><span>{t("AWS account environment")}</span><select id="source-env">{env_options}</select></label>'
                        f'<div class="field-actions"><button type="button" id="save-source"{disabled}>{t("Link directory")}</button></div></div>'
                        f'<p class="muted">{t("The directory is read locally. Automatic matching uses the account environment and stack name; ambiguous matches require selection.")}</p>'
-                       f'<p id="source-status" aria-live="polite">{html_escape(self.last_accounts.get(self.aws.profile, ""))}</p></div></section>')
+                       f'<p id="source-status" aria-live="polite">{html_escape(self.last_accounts.get(self.aws.profile, ""))}</p>'
+                       f'<button type="button" id="browse-source"{" disabled" if self.running or not self.source_root else ""}>{t("Browse environment templates")}</button>'
+                       '<div id="source-catalog" aria-live="polite"></div></div></section>')
         menu += source_menu
         snapshot = '<div class="snapshot-strip">' + ''.join(
             f'<span><b>{t(label)}:</b> {t(self.meta[key]) if key == "scope" and self.meta[key] in ("No audit yet","All non-deleted stacks in selected region") else html_escape(self.meta[key])}</span>'
@@ -863,7 +998,7 @@ def serve(aws, report, meta, directory, cli, templates_dir=None, template_env="a
                 or not hmac.compare_digest(self.headers.get("X-Review-Token", ""), session.token)):
                 self.reply(403, {"error": "Invalid local review session"})
                 return
-            if self.path not in ("/api/review", "/api/plan", "/api/apply", "/api/audit", "/api/status", "/api/verify", "/api/investigate", "/api/profile", "/api/cancel", "/api/pdf", "/api/source-config", "/api/source-stack", "/api/source-bind"):
+            if self.path not in ("/api/review", "/api/plan", "/api/apply", "/api/audit", "/api/status", "/api/verify", "/api/investigate", "/api/profile", "/api/cancel", "/api/pdf", "/api/source-config", "/api/source-stack", "/api/source-bind", "/api/source-catalog", "/api/source-file"):
                 self.reply(404, {"error": "Not found"})
                 return
             try:

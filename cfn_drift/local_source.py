@@ -72,8 +72,24 @@ def load_file(root, relative, loader):
     return template
 
 
+def path_environments(relative):
+    """Explicit environment directory names override project and filename tokens."""
+    directory_envs = {name for part in relative.parts[:-1] for name, aliases in ENVIRONMENTS.items()
+                      if part.casefold() in aliases}
+    if directory_envs:
+        return directory_envs
+    return environments(str(relative.with_suffix("")))
+
+
+def project_name(relative):
+    for i, part in enumerate(relative.parts[:-1]):
+        if any(part.casefold() in aliases for aliases in ENVIRONMENTS.values()):
+            return "/".join(relative.parts[:i]) or "."
+    return relative.parts[0] if len(relative.parts) > 1 else "."
+
+
 def env_score(relative, env):
-    found = environments(str(relative.with_suffix("")))
+    found = path_environments(relative)
     if env == "auto":
         return None  # unknown account: require an explicit environment
     if not found:
@@ -95,8 +111,10 @@ def match_score(relative, stack):
     stripped = [w for w in target if w not in aliases]
     for i, part in enumerate(reversed(relative.with_suffix("").parts)):
         words = tokens(part)
-        if words == target or (stripped and [w for w in words if w not in aliases] == stripped):
-            return 2 if i == 0 else 1
+        if words == target:
+            return 4 if i == 0 else 2
+        if stripped and [w for w in words if w not in aliases] == stripped:
+            return 3 if i == 0 else 1
     return 0
 
 
@@ -140,6 +158,48 @@ def discover(root, stack, env, loader, selected=None):
     chosen = paths[0]
     return {"status": "matched", "path": chosen, "candidates": paths,
             "template": load_file(root, chosen, loader), "manual": False}
+
+
+def catalog(root, env, loader, max_templates=1000):
+    """Enumerate compatible CloudFormation files without requiring a stack match."""
+    if env == "auto":
+        return {"status": "environment_required", "templates": [], "excluded": 0, "unreadable": 0}
+    rows, scanned, excluded, unreadable = [], 0, 0, 0
+    limited = False
+    for directory, dirs, files in os.walk(root, followlinks=False):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP and not d.startswith(".") and not (Path(directory)/d).is_symlink())
+        scanned += 1  # also bound directories, including empty trees
+        if scanned > LIMIT:
+            limited = True
+            break
+        for name in sorted(files):
+            scanned += 1
+            if scanned > LIMIT or len(rows) >= max_templates:
+                limited = True
+                break
+            path = Path(directory)/name
+            if path.is_symlink() or path.suffix.lower() not in EXTENSIONS:
+                continue
+            relative = path.relative_to(root)
+            rank = env_score(relative, env)
+            if rank is None:
+                excluded += 1
+                continue
+            try:
+                template = load_file(root, relative.as_posix(), loader)
+            except (ReviewError, OSError):
+                unreadable += 1
+                continue
+            rows.append({"path": relative.as_posix(), "project": project_name(relative),
+                         "environments": sorted(path_environments(relative)) or ["shared"],
+                         "resource_count": len(template["Resources"]), "rank": rank})
+        if limited:
+            break
+    rows.sort(key=lambda row: (row["project"], -row["rank"], row["path"]))
+    for row in rows:
+        row.pop("rank")
+    return {"status": "scan_limit" if limited else "listed", "templates": rows,
+            "excluded": excluded, "unreadable": unreadable}
 
 
 def differences(before, after):

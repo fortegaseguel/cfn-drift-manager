@@ -2,7 +2,7 @@
 
 Personal, provider-native CLI for auditing CloudFormation drift, investigating SQS queue deletions, and selectively repairing missing dead-letter queues without redeploying the stack.
 
-**Status:** v0.6.0. Audit supports all resource types exposed by CloudFormation; remediation is intentionally limited to SQS DLQ recreation and tag-only discrepancies. Not a general-purpose auto-repair engine.
+**Status:** v0.6.1. Audit supports all resource types exposed by CloudFormation; remediation is intentionally limited to SQS DLQ recreation and tag-only discrepancies. Not a general-purpose auto-repair engine.
 
 ## Install
 
@@ -103,7 +103,9 @@ The environment is identified by STS account mapping first, then by the initial
 profile's optional `--template-env` setting, then by recognizable profile names.
 Production matches `prod` / `production`; development and staging can match
 `dev` / `development` and `stg` / `stage` / `staging`, preferring the exact
-environment. Untagged paths are fallback candidates. An unknown environment
+environment. Exact environment directories take precedence over environment
+words in project or file names (for example, a file named `worker-prod.yml`
+under `staging/` is still a staging template). Untagged paths are fallback candidates. An unknown environment
 requires an explicit selection. **Shared** searches only untagged paths.
 For example, a stack named `message-bus` can match
 `project/message-bus/production.yaml`, `production/message-bus.yml` or
@@ -114,6 +116,19 @@ paths can be bound manually, relative to the linked directory. No account
 is inferred from arbitrary file contents. Configure an explicit account mapping
 if profile names are misleading. The root and bindings are session-local;
 pass startup flags for repeatable configuration.
+
+Use **Browse environment templates** to inventory the single linked root by
+project and environment, including templates without a matching stack name.
+The console identifies the current account via STS, lists existing stacks in
+the current region, and suggests stack matches by name. Search by file or stack,
+filter by project, inspect a template's contents, then select an audited stack
+to compare. If the stack has not been audited, the console fills in the audit
+configuration for you to run. Name matches are suggestions, not proof of
+deployment; different projects may have templates with identical names.
+No folder needs to be configured separately for each environment. The root
+remains linked when switching profiles; the catalog is refreshed for the
+new account. Only valid CloudFormation YAML/JSON templates are listed;
+skipped files and incomplete scans are indicated.
 
 After auditing, click **Compare local and deployed templates** on a stack.
 The inventory includes local-only or deployed-only resources, structural changes

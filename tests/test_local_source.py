@@ -161,3 +161,56 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(s.source_for("demo")["path"],"staging/demo.yml")
         with self.assertRaisesRegex(ReviewError,"does not match"):
             s.source_for("arn:aws:cloudformation:us-east-1:000000000000:stack/demo/id")
+
+    def test_directory_environment_overrides_filename_and_project(self):
+        self.write("some-dev-project/production/worker-dev.yml")
+        self.write("project/staging/test-prod.yml")
+        self.write("project/staging/worker-dev.yml")
+        self.write("project/production/worker.yml")
+        prod = source.catalog(self.root, "production", cli.TemplateLoader)
+        staging = source.catalog(self.root, "staging", cli.TemplateLoader)
+        self.assertEqual({r["path"] for r in prod["templates"]},
+                         {"some-dev-project/production/worker-dev.yml", "project/production/worker.yml"})
+        self.assertEqual({r["path"] for r in staging["templates"]},
+                         {"project/staging/test-prod.yml", "project/staging/worker-dev.yml"})
+        self.assertEqual({r["project"] for r in staging["templates"]}, {"project"})
+        with self.assertRaises(ReviewError):
+            self.discover("production", "project/staging/test-prod.yml")
+
+    def test_exact_filename_preferred_and_duplicates_ambiguous(self):
+        self.write("a/production/demo-prod.yml")
+        self.write("a/production/demo.yml")
+        self.assertEqual(self.discover("production")["path"], "a/production/demo.yml")
+        self.write("b/production/demo.yml")
+        self.assertEqual(self.discover("production")["status"], "ambiguous")
+
+    def test_catalog_independent_of_audit_and_source_inspection(self):
+        s = self.session()
+        self.write("another/production/pending.yml")
+        self.write("another/staging/demo.yml")
+        s.aws.call.side_effect = lambda service, operation, *args: (
+            {"Account": "123456789012"} if service == "sts" else
+            {"StackSummaries": [{"StackName":"demo", "StackId":"arn:aws:cloudformation:us-east-1:123456789012:stack/demo/a", "StackStatus":"CREATE_COMPLETE"},
+                                {"StackName":"pending", "StackId":"arn:aws:cloudformation:us-east-1:123456789012:stack/pending/b", "StackStatus":"UPDATE_COMPLETE"}]})
+        req = {"revision":s.revision}
+        result = s.dispatch("source-catalog", req)
+        self.assertEqual(result["account"], "123456789012")
+        rows = {r["path"]:r for r in result["templates"]}
+        self.assertEqual(rows["another/production/pending.yml"]["matches"], ["pending"])
+        self.assertEqual(result["stacks"][0]["audit_key"], "0")
+        self.assertIsNone(result["stacks"][1]["audit_key"])
+        self.assertNotIn("another/staging/demo.yml", rows)
+        data = s.dispatch("source-file", {**req,"path":"another/production/pending.yml"})
+        self.assertEqual(data["template"], TEMPLATE)
+        with self.assertRaises(ReviewError):
+            s.dispatch("source-file", {**req,"path":"another/staging/demo.yml"})
+        s.report = []
+        self.assertEqual(len(s.dispatch("source-catalog", req)["templates"]), 2)
+
+    def test_unknown_environment_no_catalog(self):
+        s = self.session()
+        s.aws.profile = "unknown"
+        result = s.dispatch("source-catalog", {"revision": s.revision})
+        self.assertEqual(result["status"], "environment_required")
+        self.assertEqual(result["templates"], [])
+        s.aws.call.assert_called_once_with("sts", "get-caller-identity")
