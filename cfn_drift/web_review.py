@@ -16,7 +16,7 @@ from .reporting import render_html, NAV_SCRIPT, metadata, write_report, report_p
 from .progress import AuditProgress
 from .console_style import CONSOLE_CSS
 from .i18n import ES, tr, language, static_markup
-from .review import ReviewError, snapshot, view, adopt_candidate, save_candidate, canonical
+from .review import ReviewError, snapshot, view, adopt_candidate, save_candidate, canonical, manual_resolution, property_root
 
 SCRIPT = """
 const t=(text,params={})=>(translations[text]||text).replace(/\\{(\\w+)\\}/g,(m,k)=>params[k]??m);
@@ -58,7 +58,8 @@ async function review(button){
     if(['MODIFIED','DELETED'].includes(data.status)){
       const actions=el('div'),preview=el('div');
       actions.append(actionButton(t('Keep template · plan AWS repair'),()=>prepare('keep',key,preview)),
-                     actionButton(t('Keep AWS reality · propose template'),()=>prepare('adopt',key,preview)));
+                     actionButton(t('Keep AWS reality · propose template'),()=>prepare('adopt',key,preview)),
+                     actionButton(t('Manual review · save evidence'),()=>prepare('manual',key,preview)));
       panel.append(actions,preview);
     }
   }catch(e){panel.replaceChildren(el('p',e.message,'error'));}
@@ -70,7 +71,7 @@ async function prepare(direction,key,panel){
     const p=await api('plan',key,{direction});
     panel.replaceChildren(el('h4',t(p.title)),el('p',t(p.note)),el('pre',fmt(p.preview)));
     const input=el('input');input.placeholder=p.confirmation;input.setAttribute('aria-label',t('Type confirmation'));
-    const confirm=actionButton(direction==='keep'?t('Apply to AWS'):t('Save candidate template'),async()=>{
+    const confirm=actionButton(direction==='keep'?t('Apply to AWS'):direction==='manual'?t('Save review bundle'):t('Save candidate template'),async()=>{
       if(input.value!==p.confirmation)return;
       confirm.disabled=true;
       try{
@@ -81,7 +82,13 @@ async function prepare(direction,key,panel){
     confirm.classList.add(direction==='keep'?'btn-danger':'btn-primary');
     confirm.disabled=true;input.addEventListener('input',()=>confirm.disabled=input.value!==p.confirmation);
     panel.append(el('p',t('Type {confirmation} to confirm:',{confirmation:p.confirmation})),input,confirm);
-  }catch(e){panel.replaceChildren(el('p',e.message,'error'));}
+  }catch(e){
+    panel.replaceChildren(el('p',e.message,'error'));
+    if(direction!=='manual'){
+      panel.append(el('p',t('Automatic action is blocked. Prepare a manual review with evidence and suggested corrections.')),
+                   actionButton(t('Open manual review'),()=>prepare('manual',key,panel)));
+    }
+  }
 }
 document.querySelectorAll('button.review').forEach(b=>b.addEventListener('click',()=>review(b)));
 function maybeReview(item){
@@ -371,10 +378,24 @@ class ReviewSession:
             return plan, plan, "Restore AWS to template", "Only supported SQS adapters can apply changes. State is rechecked before writing.", f"APPLY {logical}"
         if direction == "adopt":
             drift, template, _ = self.fresh(key)
-            candidate, changes = adopt_candidate(drift, template, logical)
+            tag_changes = any(property_root(d.get("PropertyPath")) == "Tags" for d in drift.get("PropertyDifferences", []))
+            stack_tags = self.cli.stack_info(self.aws, stack).get("Tags", []) if tag_changes else None
+            candidate, changes = adopt_candidate(drift, template, logical, stack_tags=stack_tags)
             # Fingerprint includes both original and proposed template to detect any change.
             payload = {"original": template, "candidate": candidate, "changes": changes}
             return payload, changes, "Adopt AWS reality", "Saves a NEW JSON template candidate locally. Does not deploy or edit your source repository.", f"SAVE {logical}"
+        if direction == "manual":
+            drift, template, _ = self.fresh(key)
+            context_error = None
+            try:
+                info = self.cli.stack_info(self.aws, stack)
+            except self.cli.Failure as exc:
+                info, context_error = {}, str(exc)
+            evidence = manual_resolution(drift, template, logical, info, self.aws.profile, self.aws.region, stack)
+            if context_error:
+                evidence["stack_context_error"] = context_error
+                evidence["guidance"] += " Stack context was unavailable; inherited tags could not be verified."
+            return evidence, evidence, "Manual review", "Saves evidence and suggested corrections locally. No AWS changes or template deployment.", f"REVIEW {logical}"
         raise ReviewError("Invalid action")
 
     def dispatch(self, action, data):
@@ -449,6 +470,9 @@ class ReviewSession:
             _, logical = self.resource(key)
             if not re.fullmatch(r"[A-Za-z0-9]+", logical):
                 raise ReviewError("Invalid logical resource ID")
+            if direction == "manual":
+                path = save_candidate(payload, logical, self.directory, kind="manual-review")
+                return {"message":"Manual review saved locally. Use the recommendations in your deployment workflow.", "result":{"path":path}}
             path = save_candidate(payload["candidate"], logical, self.directory)
             return {"message": "Candidate saved locally. Review and deploy through your normal CloudFormation workflow.", "result": {"path": path}}
         raise ReviewError("Unknown action")

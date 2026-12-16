@@ -3,6 +3,14 @@ import re
 from html import escape, unescape
 
 ES = {
+    "Manual review · save evidence": "Revisión manual · guardar evidencia",
+    "Save review bundle": "Guardar revisión",
+    "Automatic action is blocked. Prepare a manual review with evidence and suggested corrections.": "La acción automática está bloqueada. Prepara una revisión manual con evidencia y correcciones sugeridas.",
+    "Open manual review": "Abrir revisión manual",
+    "Manual review": "Revisión manual",
+    "Saves evidence and suggested corrections locally. No AWS changes or template deployment.": "Guarda evidencia y correcciones sugeridas localmente. No modifica AWS ni despliega templates.",
+    "Manual review saved locally. Use the recommendations in your deployment workflow.": "Revisión manual guardada localmente. Usa las recomendaciones en tu flujo de despliegue.",
+
     "Language": "Idioma", "AWS profile": "Perfil AWS", "Default credential chain": "Cadena de credenciales predeterminada",
     "Region": "Región", "Profile": "Perfil", "Scope": "Alcance", "Generated (UTC)": "Generado (UTC)",
     "CloudFormation drift": "Drift de CloudFormation", "CloudFormation drift audit": "Auditoría de drift de CloudFormation",

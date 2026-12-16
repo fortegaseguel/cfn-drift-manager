@@ -2,7 +2,7 @@
 
 Personal, provider-native CLI for auditing CloudFormation drift, investigating SQS queue deletions, and selectively repairing missing dead-letter queues without redeploying the stack.
 
-**Status:** v0.5.0. Audit supports all resource types exposed by CloudFormation; remediation is intentionally limited to SQS DLQ recreation and tag-only discrepancies. Not a general-purpose auto-repair engine.
+**Status:** v0.5.1. Audit supports all resource types exposed by CloudFormation; remediation is intentionally limited to SQS DLQ recreation and tag-only discrepancies. Not a general-purpose auto-repair engine.
 
 ## Install
 
@@ -64,11 +64,12 @@ requests are made until you choose an action. Ctrl+C stops the local server.
   confirmation to apply; the adapter rechecks state before writing. Unsupported
   resource types or changes require manual remediation.
 - **Keep AWS reality:** generates a new JSON template proposal in the report
-  directory after typed confirmation. Only explicitly declared literal properties
+  directory after typed confirmation. Tag lists are compared by key, not ordering. Literal tag updates and new explicit resource tags can be adopted while preserving unrelated source expressions. Inherited, ambiguous, removed, or intrinsic-backed tags remain manual. Only explicitly declared literal properties
   matching the expected value exactly are supported. Intrinsics, inherited
   properties, transforms, deleted resources, and ambiguous changes are refused.
   Review the candidate in Git and deploy through your regular workflow. It does
   not overwrite the source template or update CloudFormation automatically.
+- **Manual review:** when an automatic action is blocked, inspect per-tag recommendations (including inherited stack tags and parameter references) and save a private review-only JSON bundle. It is not a deployable template and makes no AWS changes.
 - **Verify:** fresh drift detection for an individual resource.
 - **Investigate:** SQS CloudTrail deletion investigation; optional historical
   Logs Insights queries require a cost acknowledgement.
@@ -161,7 +162,7 @@ CloudTrail Event History covers the last 90 days. An explicit CloudTrail CloudWa
 
 ## Repair safety model
 
-- Only SQS resources are writable in v0.5.0.
+- Only SQS resources are writable in v0.5.1.
 - Recreates a deleted DLQ only if an existing same-stack source queue references its original ARN. No source queue, SNS subscription, or ECS service is modified.
 - Retrieves the deployed template and stack parameters/tags. Supported template intrinsics: Ref to known values, Fn::Sub. Unresolved or unsupported expressions fail closed.
 - Uses original queue name, declared attributes and tags. Rechecks queue existence, current account, stable stack state, and resource drift before creation.
