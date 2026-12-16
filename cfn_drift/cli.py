@@ -12,6 +12,7 @@ import yaml
 
 from .display import show_audit
 from .reporting import metadata, report_path, write_report
+from .progress import AuditProgress
 
 class Failure(Exception):
     pass
@@ -50,9 +51,13 @@ def one_drift(aws, stack, logical):
     return aws.call("cloudformation", "detect-stack-resource-drift", "--stack-name", stack,
                     "--logical-resource-id", logical)["StackResourceDrift"]
 
-def wait_drift(aws, stack, timeout=600):
+def wait_drift(aws, stack, timeout=600, progress=None):
+    if progress:
+        progress.stage("Starting drift detection", stack)
     started = aws.call("cloudformation", "detect-stack-drift", "--stack-name", stack)
     deadline = time.monotonic() + timeout
+    if progress:
+        progress.stage("Waiting for CloudFormation", stack)
     while True:
         result = aws.call("cloudformation", "describe-stack-drift-detection-status",
                           "--stack-drift-detection-id", started["StackDriftDetectionId"])
@@ -64,6 +69,8 @@ def wait_drift(aws, stack, timeout=600):
         if time.monotonic() >= deadline:
             raise Failure("Drift detection timed out")
         time.sleep(3)
+    if progress:
+        progress.stage("Fetching drift results", stack)
     return aws.call("cloudformation", "describe-stack-resource-drifts",
                     "--stack-name", stack)["StackResourceDrifts"]
 
@@ -74,20 +81,26 @@ def drift_summary(d):
             "differences": [{"path": p.get("PropertyPath"), "kind": p.get("DifferenceType")}
                             for p in d.get("PropertyDifferences", [])]}
 
-def audit(aws, stack, visited):
+def audit(aws, stack, visited, progress=None):
     if stack in visited:
         return []
     visited.add(stack)
     entry = {"stack": stack, "resources": []}
     inventory = []
     errors = []
+    if progress:
+        progress.stage("Listing resources", stack)
     try:
         inventory = resources(aws, stack)
     except Failure as exc:
         errors.append("Resource inventory: " + str(exc))
+    children = [r["PhysicalResourceId"] for r in inventory
+                if r["ResourceType"] == "AWS::CloudFormation::Stack" and r.get("PhysicalResourceId")]
+    if progress:
+        progress.discover(children)
     found = {}
     try:
-        found = {d["LogicalResourceId"]: drift_summary(d) for d in wait_drift(aws, stack)}
+        found = {d["LogicalResourceId"]: drift_summary(d) for d in wait_drift(aws, stack, progress=progress)}
     except Failure as exc:
         errors.append("Drift detection: " + str(exc))
     # Inventory resources even if CloudFormation omits them from drift detection.
@@ -102,9 +115,10 @@ def audit(aws, stack, visited):
     if errors:
         entry["error"] = "; ".join(errors)
     result = [entry]
-    for r in inventory:
-        if r["ResourceType"] == "AWS::CloudFormation::Stack" and r.get("PhysicalResourceId"):
-            result += audit(aws, r["PhysicalResourceId"], visited)
+    if progress:
+        progress.complete(stack, error=bool(errors))
+    for child in children:
+        result += audit(aws, child, visited, progress)
     return result
 
 
@@ -330,6 +344,11 @@ def parse(argv=None):
             p.add_argument("--drift-only", action="store_true", help="Hide IN_SYNC resources in terminal views")
             p.add_argument("--report", nargs="?", const="", metavar="FILE",
                            help="Export full audit to .html or .md (default: reports/timestamped HTML)")
+            progress = p.add_mutually_exclusive_group()
+            progress.add_argument("--progress", dest="progress", action="store_true", default=None,
+                                  help="Show progress, even when stderr is redirected")
+            progress.add_argument("--no-progress", dest="progress", action="store_false",
+                                  help="Disable audit progress")
             p.add_argument("--report-only", action="store_true",
                            help="Write the report without printing the terminal view or JSON")
         else:
@@ -361,18 +380,23 @@ def main(argv=None):
             path = report_path(args.report) if args.report is not None else None
             if path is not None and path.exists():
                 raise Failure("Report already exists: " + str(path))
-            if args.stack:
-                targets = [args.stack]
-            else:
-                stacks = aws.call("cloudformation", "list-stacks").get("StackSummaries", [])
-                # Root stacks first, then nested stacks not reached through a parent.
-                targets = [s["StackId"] for s in sorted(stacks, key=lambda s: bool(s.get("ParentId")))
-                           if s["StackStatus"] != "DELETE_COMPLETE"]
-            visited = set()
-            report = [entry for stack in targets for entry in audit(aws, stack, visited)]
-            if path is not None:
-                meta = metadata(args.profile, args.region, args.stack or "All non-deleted stacks in selected region")
-                saved = write_report(path, report, meta)
+            saved = None
+            with AuditProgress(sys.stderr, args.progress) as progress:
+                if args.stack:
+                    targets = [args.stack]
+                else:
+                    stacks = aws.call("cloudformation", "list-stacks").get("StackSummaries", [])
+                    # Root stacks first, then nested stacks not reached through a parent.
+                    targets = [s["StackId"] for s in sorted(stacks, key=lambda s: bool(s.get("ParentId")))
+                               if s["StackStatus"] != "DELETE_COMPLETE"]
+                progress.discover(targets)
+                visited = set()
+                report = [entry for stack in targets for entry in audit(aws, stack, visited, progress)]
+                if path is not None:
+                    progress.stage("Writing report")
+                    meta = metadata(args.profile, args.region, args.stack or "All non-deleted stacks in selected region")
+                    saved = write_report(path, report, meta)
+            if saved is not None:
                 print(f"Audit report written: {saved}", file=sys.stderr)
             if not args.report_only:
                 if args.format == "json" or (args.format == "auto" and not sys.stdout.isatty()
@@ -401,6 +425,9 @@ def main(argv=None):
             emit(result)
             return 0 if result["status"] == "IN_SYNC" else 2
         return 0
+    except KeyboardInterrupt:
+        print("Cancelled locally.", file=sys.stderr)
+        return 130
     except (Failure, KeyError, ValueError, OSError, yaml.YAMLError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

@@ -2,7 +2,7 @@
 
 Personal, provider-native CLI for auditing CloudFormation drift, investigating SQS queue deletions, and selectively repairing missing dead-letter queues without redeploying the stack.
 
-**Status:** v0.3.1. Audit supports all resource types exposed by CloudFormation; remediation is intentionally limited to SQS DLQ recreation and tag-only discrepancies. Not a general-purpose auto-repair engine.
+**Status:** v0.3.2. Audit supports all resource types exposed by CloudFormation; remediation is intentionally limited to SQS DLQ recreation and tag-only discrepancies. Not a general-purpose auto-repair engine.
 
 ## Install
 
@@ -54,6 +54,19 @@ The explorer requires a compatible interactive terminal (Python curses).
 The pager uses less when it is available, otherwise the report prints normally.
 Set NO_COLOR to disable ANSI colors in the table. Audit exit codes remain unchanged.
 
+## Live audit progress
+
+A progress bar on stderr shows processed stacks, percentage of discovered stacks,
+total elapsed time, current phase, phase elapsed time and current stack. It updates
+even when waiting on CloudFormation, including with `--report-only`. Nested stacks
+discovered during scanning can increase the denominator; a processed stack can
+contain errors or drift, so 100% is not a compliance result. The final summary shows
+the number of stack errors. Use `--no-progress` to disable it, or `--progress` to
+force periodic plain-text progress logs even when stderr is redirected.
+JSON on stdout remains unchanged. Auditing is sequential; there are no extra AWS
+API calls for progress. Ctrl+C cancels the local audit (exit 130); detection already
+started in AWS may continue, and a report is not saved until the audit completes.
+
 ## Audit reports
 
 Generate a standalone, human-readable HTML document with no external dependencies,
@@ -101,7 +114,7 @@ CloudTrail Event History covers the last 90 days. An explicit CloudTrail CloudWa
 
 ## Repair safety model
 
-- Only SQS resources are writable in v0.3.1.
+- Only SQS resources are writable in v0.3.2.
 - Recreates a deleted DLQ only if an existing same-stack source queue references its original ARN. No source queue, SNS subscription, or ECS service is modified.
 - Retrieves the deployed template and stack parameters/tags. Supported template intrinsics: Ref to known values, Fn::Sub. Unresolved or unsupported expressions fail closed.
 - Uses original queue name, declared attributes and tags. Rechecks queue existence, current account, stable stack state, and resource drift before creation.
