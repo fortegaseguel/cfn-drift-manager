@@ -192,6 +192,23 @@ class ReviewTests(unittest.TestCase):
             self.assertEqual(aws.list_profiles(),["Production","Staging"])
             self.assertEqual(run.call_args.args[0],["aws","configure","list-profiles","--no-cli-pager"])
 
+    def test_console_layout_and_filter_markup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = self.session(tmp)
+            html = s.page()
+            for text in ('class="console-topbar"', 'id="console-sidebar"', 'id="toggle-sidebar"',
+                         'class="workspace"', 'id="page-title"', 'id="stack-filter"',
+                         'id="stack-status-filter"', 'data-stack-name="demo"', 'data-stack-status="DRIFTED"',
+                         'class="findings-grid"', 'class="btn-primary" id="run-audit"'):
+                self.assertIn(text, html)
+            # The controls retain their IDs for the existing browser actions.
+            self.assertEqual(html.count('id="aws-profile"'), 1)
+            self.assertEqual(html.count('id="cancel-audit"'), 1)
+            static = render_html(REPORT, metadata("test","us-east-1","demo"))
+            self.assertNotIn('id="console-sidebar"', static)
+            self.assertNotIn('id="stack-filter"', static)
+            self.assertIn('href="#resource-0-0">1</a>', static)
+
 
 if __name__ == "__main__":
     unittest.main()

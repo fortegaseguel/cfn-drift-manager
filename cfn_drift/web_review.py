@@ -13,6 +13,7 @@ from pathlib import Path
 
 from .reporting import render_html, NAV_SCRIPT, metadata, write_report, report_path, html_escape
 from .progress import AuditProgress
+from .console_style import CONSOLE_CSS
 from .review import ReviewError, snapshot, view, adopt_candidate, save_candidate, canonical
 
 SCRIPT = """
@@ -74,6 +75,7 @@ async function prepare(direction,key,panel){
         panel.replaceChildren(el('p',result.message),el('pre',fmt(result.result)));
       }catch(e){panel.replaceChildren(el('p',e.message+' — Prepare a new plan before retrying.','error'));}
     });
+    confirm.classList.add(direction==='keep'?'btn-danger':'btn-primary');
     confirm.disabled=true;input.addEventListener('input',()=>confirm.disabled=input.value!==p.confirmation);
     panel.append(el('p','Type '+p.confirmation+' to confirm:'),input,confirm);
   }catch(e){panel.replaceChildren(el('p',e.message,'error'));}
@@ -93,10 +95,37 @@ function selectTab(tab){
   document.getElementById('verify-menu').hidden=tab!=='verify';
   document.getElementById('investigate-menu').hidden=tab!=='investigate';
   document.getElementById('audit-results').hidden=!['audit','repair'].includes(tab);
+  document.getElementById('page-title').textContent={audit:'Audit stacks',repair:'Plan & Repair',verify:'Verify resource',investigate:'Investigate deletion'}[tab];
+}
+function tabFromHash(){
+  const hash=location.hash;
+  if(hash==='#verify-menu')return 'verify';
+  if(hash==='#investigate-menu')return 'investigate';
+  if(hash==='#overview'||hash.startsWith('#resource-')||hash.startsWith('#stack-')||hash.startsWith('#group-'))return 'repair';
+  return 'audit';
 }
 tabLinks.forEach(link=>link.addEventListener('click',()=>selectTab(link.dataset.tab)));
+window.addEventListener('popstate',()=>{selectTab(tabFromHash());openTarget();});
 const hash=location.hash;
-selectTab(hash==='#verify-menu'?'verify':hash==='#investigate-menu'?'investigate':hash==='#overview'?'repair':'audit');
+selectTab(tabFromHash());
+const menuToggle=document.getElementById('toggle-sidebar');
+menuToggle.addEventListener('click',()=>{
+  const hidden=document.body.classList.toggle('sidebar-collapsed');
+  menuToggle.setAttribute('aria-expanded',String(!hidden));
+});
+const stackFilter=document.getElementById('stack-filter'), statusFilter=document.getElementById('stack-status-filter');
+const stackRows=[...document.querySelectorAll('[data-stack-row]')];
+function filterStacks(){
+  const q=stackFilter.value.trim().toLowerCase(), status=statusFilter.value;
+  let visible=0;
+  for(const row of stackRows){
+    const matches=row.dataset.stackName.toLowerCase().includes(q)&&(!status||row.dataset.stackStatus===status);
+    row.hidden=!matches;
+    if(matches)visible++;
+  }
+  document.getElementById('stack-filter-count').textContent=visible+' of '+stackRows.length+' stacks';
+}
+stackFilter.addEventListener('input',filterStacks);statusFilter.addEventListener('change',filterStacks);
 maybeReview(document.getElementById(hash.slice(1)));
 const auditButton=document.getElementById('run-audit'), auditStatus=document.getElementById('audit-status'), auditBar=document.getElementById('audit-bar');
 const profileSelect=document.getElementById('aws-profile'), profileStatus=document.getElementById('profile-status');
@@ -384,36 +413,72 @@ class ReviewSession:
         disabled = " disabled" if self.running else ""
         selector = (f'<div class="profile-switch"><label for="aws-profile">AWS profile</label>'
                     f'<select id="aws-profile"{disabled}>{"".join(options)}</select>'
-                    f'<span class="muted">Region: {html_escape(self.aws.region)}</span>'
+                    f'<span class="muted region-pill">Region: {html_escape(self.aws.region)}</span>'
                     f'<span id="profile-status" class="muted" aria-live="polite">{html_escape(error or "")}</span>'
                     '<button type="button" id="cancel-audit" hidden>Cancel audit</button></div>')
-        menu = """
-<nav class="card"><a data-tab="audit" href="#audit-menu">Audit</a> · <a data-tab="repair" href="#overview">Plan &amp; Repair</a> ·
-<a data-tab="verify" href="#verify-menu">Verify</a> · <a data-tab="investigate" href="#investigate-menu">Investigate</a></nav>
-<section class="card" id="audit-menu"><h2>Audit</h2>
-<label>Stack name, ARN or all <input id="audit-stack" value="all"></label>
-<button type="button" id="run-audit">Run audit</button>
-<progress id="audit-bar" aria-label="Audit progress" hidden></progress>
-<p id="audit-status" aria-live="polite"></p>
-<p class="muted">Select a count or resource in the inventory to review fresh differences, plan a repair, or save a template proposal.</p>
-<p class="muted">Live values and generated proposals may contain sensitive configuration. Keep them local.</p>
-</section>
-<section class="card" id="verify-menu"><h2>Verify resource</h2>
-<label>Stack <input id="verify-stack"></label> <label>Logical ID <input id="verify-resource"></label>
-<button type="button" id="run-verify">Verify</button><pre id="verify-result" class="result"></pre></section>
-<section class="card" id="investigate-menu"><h2>Investigate deletion</h2>
-<label>Stack <input id="investigate-stack"></label> <label>Logical ID <input id="investigate-resource"></label>
-<p class="muted">SQS only. CloudTrail Event History covers the last 90 days. Optional historical Logs Insights queries may incur charges.</p>
-<label>CloudWatch log group (optional) <input id="log-group"></label> <label>UTC date <input id="since" type="date"></label>
-<label><input type="checkbox" id="accept-cost"> Accept possible Logs Insights charges</label>
-<button type="button" id="run-investigate">Investigate</button><pre id="investigate-result" class="result"></pre></section>
+        topbar = ('<header class="console-topbar"><div class="console-brand">'
+                  '<button id="toggle-sidebar" class="menu-toggle" type="button" aria-label="Toggle navigation" '
+                  'aria-controls="console-sidebar" aria-expanded="true">☰</button>'
+                  '<span>CFN Drift Manager</span></div>' + selector + '</header>')
+        sidebar = """
+<aside class="sidebar" id="console-sidebar">
+<div class="side-title">CloudFormation drift</div>
+<nav class="side-nav" aria-label="Console navigation">
+<a data-tab="audit" href="#audit-menu" aria-current="page">Audit</a>
+<a data-tab="repair" href="#overview">Plan &amp; Repair</a>
+<a data-tab="verify" href="#verify-menu">Verify</a>
+<a data-tab="investigate" href="#investigate-menu">Investigate</a>
+</nav>
+<hr class="sidebar-separator">
+<div class="side-context"><strong>Local session</strong>Reports and template proposals stay on this machine.</div>
+</aside>
 """
+        menu = """
+<section class="card control-panel" id="audit-menu">
+<div class="panel-heading"><h2>Audit configuration</h2></div>
+<div class="panel-body">
+<div class="field-row"><label class="field"><span>Stack name, ARN or all</span><input id="audit-stack" value="all"></label>
+<div class="field-actions"><button type="button" class="btn-primary" id="run-audit">Run audit</button></div></div>
+<progress id="audit-bar" aria-label="Audit progress" hidden></progress>
+<p id="audit-status" class="audit-feedback" aria-live="polite"></p>
+</div></section>
+<section class="card control-panel" id="verify-menu" hidden>
+<div class="panel-heading"><h2>Verify resource</h2></div>
+<div class="panel-body"><div class="field-row">
+<label class="field"><span>Stack</span><input id="verify-stack" placeholder="Stack name or ARN"></label>
+<label class="field"><span>Logical ID</span><input id="verify-resource" placeholder="Resource logical ID"></label>
+<div class="field-actions"><button type="button" class="btn-primary" id="run-verify">Verify</button></div>
+</div><pre id="verify-result" class="result"></pre></div></section>
+<section class="card control-panel" id="investigate-menu" hidden>
+<div class="panel-heading"><h2>Investigate deletion</h2></div>
+<div class="panel-body">
+<p class="muted">SQS only. CloudTrail Event History covers the last 90 days. Historical Logs Insights queries may incur charges.</p>
+<div class="field-row"><label class="field"><span>Stack</span><input id="investigate-stack" placeholder="Stack name or ARN"></label>
+<label class="field"><span>Logical ID</span><input id="investigate-resource" placeholder="Resource logical ID"></label></div>
+<div class="field-row" style="margin-top:14px">
+<label class="field"><span>CloudWatch log group (optional)</span><input id="log-group"></label>
+<label class="field"><span>UTC date</span><input id="since" type="date"></label></div>
+<label class="field-check"><input type="checkbox" id="accept-cost"> Accept possible Logs Insights charges</label>
+<div class="field-actions"><button type="button" class="btn-primary" id="run-investigate">Investigate</button></div>
+<pre id="investigate-result" class="result"></pre></div></section>
+"""
+        snapshot = '<div class="snapshot-strip">' + ''.join(
+            f'<span><b>{label}:</b> {html_escape(self.meta[key])}</span>'
+            for label, key in (("Scope", "scope"), ("Profile", "profile"), ("Region", "region"), ("Generated (UTC)", "generated_at"))
+        ) + '</div>'
         if self.last_report:
-            menu += f'<p class="muted">Latest report: <code>{html_escape(self.last_report)}</code></p>'
-        html = html.replace("</header>", selector+"</header>"+menu+'<div id="audit-results">', 1)
-        html = html.replace("</main>", "</div></main>", 1)
-        html = html.replace("<body>", f'<body data-running="{str(self.running).lower()}">', 1)
-        return html.replace("</body>", f'<script nonce="{self.nonce}">{NAV_SCRIPT}\n{SCRIPT}</script></body>', 1)
+            snapshot += f'<p class="muted">Latest report: <code>{html_escape(self.last_report)}</code></p>'
+        # Keep the report renderer independent; replace only its document shell in live mode.
+        head, _, body = html.partition("<body><main>")
+        _, _, report_body = body.partition("</header>")
+        report_body, _, _ = report_body.partition("</main>")
+        head = head.replace("</head>", "<style>"+CONSOLE_CSS+"</style></head>", 1)
+        return (head + f'<body class="console" data-running="{str(self.running).lower()}">'
+                + topbar + '<div class="console-shell">' + sidebar
+                + '<main class="workspace"><h1 class="page-title" id="page-title">Audit stacks</h1>'
+                + menu + '<div id="audit-results">' + snapshot + report_body
+                + '</div></main></div>'
+                + f'<script nonce="{self.nonce}">{NAV_SCRIPT}\n{SCRIPT}</script></body></html>')
 
 
 def serve(aws, report, meta, directory, cli):

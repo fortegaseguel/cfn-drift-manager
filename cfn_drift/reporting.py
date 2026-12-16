@@ -142,21 +142,36 @@ def render_html(report, meta, live=False):
         out.append(f'<div class="metric {style}"><small>{label}</small><strong>'
                    f'{count_link(value, metric_targets[label])}</strong></div>')
     out.append('</div>')
-    out.append(f'<p><b>Stack results:</b> {c["stacks_synced"]} synchronized · {c["stacks_drifted"]} drifted · '
+    out.append(f'<p class="audit-summary"><b>Stack results:</b> {c["stacks_synced"]} synchronized · {c["stacks_drifted"]} drifted · '
                f'{c["stacks_review"]} require review · {c["stack_errors"]} audit errors.</p>')
     if not report:
         out.append('<p class="muted">Run an audit to populate this inventory.</p>' if live and meta.get('scope') == 'No audit yet' else '<p class="error">No stacks were returned. No compliance conclusion can be made.</p>')
     out.append('<p class="muted">'+html_escape(NOTICE)+'</p>')
-    out.append('<h2 id="overview">Stack overview</h2><div class="card table-wrap"><table><thead><tr><th>Stack</th><th>Status</th>'
+    out.append('<h2 id="overview">Stack overview</h2>')
+    if live:
+        out.append('<div class="card table-card"><div class="table-controls">'
+                   '<input id="stack-filter" type="search" aria-label="Search stacks" placeholder="Search stacks…">'
+                   '<select id="stack-status-filter" aria-label="Filter by stack status">'
+                   '<option value="">All statuses</option><option value="DRIFTED">Drifted</option>'
+                   '<option value="IN_SYNC">In sync</option><option value="REVIEW">Review</option>'
+                   '<option value="AUDIT_ERROR">Audit error</option></select>'
+                   f'<span class="table-count" id="stack-filter-count">{len(report)} stacks</span></div><div class="table-wrap">')
+    else:
+        out.append('<div class="card table-wrap">')
+    out.append('<table><thead><tr><th>Stack</th><th>Status</th>'
                '<th class="num">Resources</th><th class="num">In sync</th><th class="num">Drifted / Modified</th>'
                '<th class="num">Deleted</th><th class="num">Other</th></tr></thead><tbody>')
     for i,entry in enumerate(report):
         s=counts(entry.get("resources",[]))
-        out.append(f'<tr><td><a href="#stack-{i}">{html_escape(stack_name(entry["stack"]))}</a></td><td>{badge(stack_status(entry))}</td>'
+        attrs = (f' data-stack-row data-stack-name="{html_escape(stack_name(entry["stack"]))}"'
+                 f' data-stack-status="{stack_status(entry)}"' if live else "")
+        out.append(f'<tr{attrs}><td><a href="#stack-{i}">{html_escape(stack_name(entry["stack"]))}</a></td><td>{badge(stack_status(entry))}</td>'
                    + f'<td class="num">{count_link(s["total"], f"stack-{i}")}</td>'
                    + ''.join(f'<td class="num">{count_link(s[k], group_target(i, k, entry.get("resources", [])))}</td>'
                              for k, _ in GROUPS) + '</tr>')
-    out.append('</tbody></table></div><h2>Findings by status</h2>')
+    out.append('</tbody></table></div>' + ('</div>' if live else '') + '<h2>Findings by status</h2>')
+    if live:
+        out.append('<div class="findings-grid">')
     for key, label in GROUPS + (("errors", "Stack errors"),):
         out.append(f'<details class="card index" id="index-{key}"><summary>{label}</summary><ul>')
         for i, entry in enumerate(report):
@@ -165,6 +180,8 @@ def render_html(report, meta, live=False):
             if n:
                 out.append(f'<li><a href="#{target}">{html_escape(stack_name(entry["stack"]))} ({n})</a></li>')
         out.append('</ul></details>')
+    if live:
+        out.append('</div>')
     out.append('<h2 id="resource-inventory">Resource inventory</h2>')
     for i,entry in enumerate(report):
         out.append(f'<section class="card" id="stack-{i}"><h3>{html_escape(stack_name(entry["stack"]))} '
