@@ -46,7 +46,8 @@ class ReconcileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             s=self.session(tmp);req={"revision":s.revision,"key":"0:0"}
             s.dispatch("reconcile-stage",{**req,"property":"VisibilityTimeout","direction":"deployed"})
-            with self.assertRaisesRegex(ReviewError,"Resolve all"):
+            s.dispatch("reconcile-approve",{**req,"stack":STACK,"logical":"Queue","property":"VisibilityTimeout","approved":True})
+            with self.assertRaisesRegex(ReviewError,"Resolve and approve all"):
                 s.dispatch("reconcile-deploy",req)
             s.aws.call.assert_not_called()
 
@@ -89,3 +90,66 @@ class ReconcileTests(unittest.TestCase):
             result=s.dispatch("reconcile-execute",req)
             self.assertEqual(result["results"][0]["status"],"EXECUTION_REQUESTED")
             self.assertEqual(s.aws.call.call_args.args[:2],("cloudformation","execute-change-set"))
+
+    def test_independent_stack_approval_limits_deployment(self):
+        other = STACK.replace("demo-stack/id","other-stack/id2")
+        with tempfile.TemporaryDirectory() as tmp:
+            s=self.session(tmp)
+            s.report.append({"stack":other,"resources":[cli.drift_summary(DRIFT)]})
+            s.evidence[(other,"Queue")]=DRIFT
+            s.snapshots[other]=(TEMPLATE,None,None)
+            req={"revision":s.revision}
+            for key in ("0:0","1:0"):
+                for prop in ("VisibilityTimeout","DelaySeconds"):
+                    s.dispatch("reconcile-stage",{**req,"key":key,"property":prop,"direction":"deployed"})
+            self.assertFalse(any(r["approved"] for r in s.pending()))
+            with self.assertRaisesRegex(ReviewError,"Approve at least"):
+                s.dispatch("reconcile-deploy",req)
+            s.dispatch("reconcile-approve",{**req,"stack":STACK,"approved":True})
+            self.assertEqual(set(s.approved_candidates()),{STACK})
+            s.dispatch("reconcile-approve",{**req,"stack":other,"approved":True})
+            s.dispatch("reconcile-approve",{**req,"stack":other,"approved":False})
+            with patch("cfn_drift.web_review.load_original",return_value=TEMPLATE),patch.object(cli,"one_drift",return_value=DRIFT),patch.object(cli,"stack_info",return_value={}),patch.object(reconcile,"prepare_change_set",return_value="approved-change-set") as prepare:
+                result=s.dispatch("reconcile-deploy",req)
+                self.assertEqual(result["previews"],{STACK:"approved-change-set"})
+                prepare.assert_called_once()
+                self.assertEqual(prepare.call_args.args[1],STACK)
+            self.assertEqual(len(s.pending()),4)
+            self.assertFalse(any(r["approved"] for r in s.pending() if r["stack"]==other))
+
+    def test_property_approval_and_edited_decision_invalidates_preview(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s=self.session(tmp);req={"revision":s.revision,"key":"0:0"}
+            for prop in ("VisibilityTimeout","DelaySeconds"):
+                s.dispatch("reconcile-stage",{**req,"property":prop,"direction":"actual"})
+            s.dispatch("reconcile-approve",{**req,"stack":STACK,"logical":"Queue","property":"VisibilityTimeout","approved":True})
+            self.assertEqual(s.approved_candidates()[STACK]["Resources"]["Queue"]["Properties"],{"VisibilityTimeout":60,"DelaySeconds":0})
+            s.change_sets={STACK:"old-preview"}
+            s.dispatch("reconcile-stage",{**req,"property":"VisibilityTimeout","direction":"deployed"})
+            self.assertFalse(s.approved)
+            self.assertFalse(s.change_sets)
+            with self.assertRaisesRegex(ReviewError,"Approve at least"):
+                s.approved_candidates()
+
+    def test_approval_rejects_nonexistent_decision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s=self.session(tmp)
+            with self.assertRaisesRegex(ReviewError,"Decision not staged"):
+                s.dispatch("reconcile-approve",{"revision":s.revision,"stack":STACK,"approved":True})
+
+    def test_save_writes_only_approved_stack(self):
+        other = STACK.replace("demo-stack/id","other-stack/id2")
+        with tempfile.TemporaryDirectory() as tmp:
+            s=self.session(tmp)
+            s.report.append({"stack":other,"resources":[cli.drift_summary(DRIFT)]})
+            s.evidence[(other,"Queue")]=DRIFT
+            s.snapshots[other]=(TEMPLATE,None,None)
+            req={"revision":s.revision}
+            for key in ("0:0","1:0"):
+                s.dispatch("reconcile-stage",{**req,"key":key,"property":"VisibilityTimeout","direction":"actual"})
+            s.dispatch("reconcile-approve",{**req,"stack":STACK,"approved":True})
+            with patch.object(s,"source_identity",return_value=("123456789012","development")):
+                saved=s.dispatch("reconcile-save",{**req,"paths":{STACK:"project/staging/approved.yml",other:"project/staging/unapproved.yml"}})
+            self.assertEqual(len(saved["saved"]),1)
+            self.assertTrue((Path(tmp)/"project/staging/approved.yml").is_file())
+            self.assertFalse((Path(tmp)/"project/staging/unapproved.yml").exists())

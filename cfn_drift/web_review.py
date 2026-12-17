@@ -491,18 +491,48 @@ auditButton.addEventListener('click',async()=>{
 if(document.body.dataset.running==='true')watchAudit();
 async function pending(){
   const panel=document.getElementById('pending-list'),data=await api('reconcile-pending',null);
-  panel.replaceChildren(el('p',data.pending.length+' '+t('Staged decisions')));
-  document.getElementById('save-batch').disabled=!data.pending.length;
-  document.getElementById('deploy-batch').disabled=!data.pending.length;
+  const approved=data.pending.filter(row=>row.approved);
+  panel.replaceChildren(el('p',approved.length+' / '+data.pending.length+' '+t('Approved decisions')));
+  document.getElementById('save-batch').disabled=!approved.length;
+  document.getElementById('deploy-batch').disabled=!approved.length;
+  if(data.pending.length)panel.append(el('p',t('Approve individual decisions or a whole stack. Unapproved stacks will not be deployed.'),'muted'));
+  const groups=new Map();
   for(const row of data.pending){
-    const d=el('details');d.append(el('summary',(row.stack.split('/')[1]||row.stack)+' / '+row.logical+' / '+row.property),el('pre',fmt(row.value)));panel.append(d);
+    if(!groups.has(row.stack))groups.set(row.stack,[]);
+    groups.get(row.stack).push(row);
+  }
+  function approvalCheckbox(label,checked,mixed,extra){
+    const input=el('input');input.type='checkbox';input.checked=checked;input.indeterminate=mixed;
+    const wrapper=el('label',label,'stack-choice');wrapper.prepend(input);
+    input.addEventListener('change',async()=>{
+      for(const box of panel.querySelectorAll('input'))box.disabled=true;
+      document.getElementById('save-batch').disabled=true;
+      document.getElementById('deploy-batch').disabled=true;
+      try{
+        await api('reconcile-approve',null,{...extra,approved:input.checked});
+        document.getElementById('batch-feedback').replaceChildren();
+      }catch(e){document.getElementById('batch-feedback').textContent=e.message;}
+      await pending();
+    });
+    return wrapper;
+  }
+  for(const [stack,rows] of groups){
+    const group=el('div',undefined,'scoped-template'),count=rows.filter(row=>row.approved).length;
+    group.append(approvalCheckbox((stack.split('/')[1]||stack)+' · '+count+'/'+rows.length,count===rows.length,count>0&&count<rows.length,{stack}));
+    for(const row of rows){
+      const d=el('details');d.append(el('summary',row.logical+' / '+row.property),el('pre',fmt(row.value)));
+      const line=el('div',undefined,'pending-decision');
+      line.append(approvalCheckbox(t(row.approved?'Approved':'Not approved'),row.approved,false,{stack,logical:row.logical,property:row.property}),d);
+      group.append(line);
+    }
+    panel.append(group);
   }
   return data;
 }
 const batchPanel=document.getElementById('batch-feedback');
 document.getElementById('save-batch').addEventListener('click',async()=>{
   try{
-    const data=await pending(),paths={};batchPanel.replaceChildren(el('p',t('The candidate uses the deployed template plus staged decisions. Unselected local edits are not included.')));
+    const data=await pending(),paths={};if(!data.stacks.length)return;batchPanel.replaceChildren(el('p',t('The candidate uses the deployed template plus staged decisions. Unselected local edits are not included.')));
     const overwrite=el('input');overwrite.type='checkbox';const overwriteLabel=el('label',t('Replace audited local file (backup created)'));overwriteLabel.prepend(overwrite);batchPanel.append(overwriteLabel);
     for(const row of data.stacks){
       const label=el('label',row.stack);const input=el('input');
@@ -568,6 +598,7 @@ class ReviewSession:
         self.nonce = secrets.token_urlsafe(24)
         self.plans = {}
         self.evidence, self.snapshots, self.staged, self.change_sets = {}, {}, {}, {}
+        self.approved = set()
         self.deploy_token = None
         self.revision = secrets.token_urlsafe(12)
         self.running = False
@@ -662,7 +693,7 @@ class ReviewSession:
             self.aws = self.cli.AWS(profile, self.aws.region)
             self.plans.clear()
             self.bindings.clear()
-            self.evidence.clear(); self.snapshots.clear(); self.staged.clear(); self.change_sets.clear()
+            self.evidence.clear(); self.snapshots.clear(); self.staged.clear(); self.approved.clear(); self.change_sets.clear()
             self.report = []
             self.meta = metadata(profile, self.aws.region, "No audit yet")
             self.last_report = self.progress = self.audit_error = None
@@ -789,19 +820,27 @@ class ReviewSession:
         return stack, logical, reconcile.rows(self.evidence[(stack,logical)],deployed,local,logical)
 
     def pending(self):
-        return [{"stack":stack,"logical":logical,"property":prop,"value":value}
+        return [{"stack":stack,"logical":logical,"property":prop,"value":value,"approved":(stack,logical,prop) in self.approved}
                 for (stack,logical,prop),value in self.staged.items()]
 
-    def candidates(self):
+    def candidates(self, approved_only=False):
+        decisions = {k:v for k,v in self.staged.items() if not approved_only or k in self.approved}
         return {stack:reconcile.candidate(self.snapshot_for(stack)[0],
-                  [(logical,prop,v) for (s,logical,prop),v in self.staged.items() if s==stack])
-                for stack in dict.fromkeys(s for s,_,_ in self.staged)}
+                  [(logical,prop,v) for (s,logical,prop),v in decisions.items() if s==stack])
+                for stack in dict.fromkeys(s for s,_,_ in decisions)}
+
+    def approved_candidates(self):
+        candidates = self.candidates(approved_only=True)
+        if not candidates:
+            raise ReviewError("Approve at least one pending change first")
+        return candidates
 
     def reconcile_action(self, action, data):
         if action == "reconcile-review":
             stack, logical, rows = self.reconciliation(data.get("key"))
             for row in rows:
                 row["staged"] = self.staged.get((stack,logical,row["property"]))
+                row["approved"] = (stack,logical,row["property"]) in self.approved
             return {"rows":rows,"stack":stack,"logical":logical,
                     "status":self.evidence[(stack,logical)]["StackResourceDriftStatus"]}
         if action == "reconcile-stage":
@@ -814,16 +853,38 @@ class ReviewSession:
                 self.staged.pop((stack,logical,prop),None)
             else:
                 self.staged[(stack,logical,prop)] = reconcile.pick(row,data.get("direction"),data.get("manual"))
+            # Editing a decision requires a new individual approval.
+            self.approved.discard((stack,logical,prop))
+            self.change_sets.clear()
+            return {"pending":self.pending()}
+        if action == "reconcile-approve":
+            stack = data.get("stack")
+            approved = data.get("approved")
+            if not isinstance(stack,str) or type(approved) is not bool:
+                raise ReviewError("Invalid approval")
+            logical, prop = data.get("logical"),data.get("property")
+            if logical is None and prop is None:
+                keys = {k for k in self.staged if k[0]==stack}
+            elif isinstance(logical,str) and isinstance(prop,str):
+                keys = {(stack,logical,prop)} & self.staged.keys()
+            else:
+                raise ReviewError("Invalid approval")
+            if not keys:
+                raise ReviewError("Decision not staged")
+            if approved:
+                self.approved.update(keys)
+            else:
+                self.approved.difference_update(keys)
             self.change_sets.clear()
             return {"pending":self.pending()}
         if action == "reconcile-pending":
-            return {"pending":self.pending(),"stacks":[{"stack":s,"path":self.snapshot_for(s)[2]} for s in self.candidates()]}
+            return {"pending":self.pending(),"stacks":[{"stack":s,"path":self.snapshot_for(s)[2]} for s in self.candidates(approved_only=True)]}
         if action == "reconcile-save":
             if not self.source_root or not self.staged:
                 raise ReviewError("Link a directory and stage changes first")
             paths = data.get("paths",{})
             _,env = self.source_identity()
-            candidates = self.candidates()
+            candidates = self.approved_candidates()
             # Never overwrite working source automatically. Save a new version for review.
             proposed = []
             for stack,template in candidates.items():
@@ -851,7 +912,7 @@ class ReviewSession:
         if action == "reconcile-deploy":
             if not self.staged:
                 raise ReviewError("Stage changes first")
-            candidates = self.candidates()
+            candidates = self.approved_candidates()
             # REVERT_DRIFT may correct unselected drift: require a decision for each detected root.
             for stack,template in candidates.items():
                 entry = next(e for e in self.report if e["stack"]==stack)
@@ -862,11 +923,11 @@ class ReviewSession:
                         raise ReviewError("Deleted resources require a dedicated recovery plan")
                     if resource["status"] == "MODIFIED":
                         roots = {property_root(d["path"]) for d in resource["differences"]}
-                        if not roots or any((stack,resource["logical_id"],p) not in self.staged for p in roots):
-                            raise ReviewError("Resolve all detected drift properties in each targeted stack before deployment")
+                        if not roots or any((stack,resource["logical_id"],p) not in self.approved for p in roots):
+                            raise ReviewError("Resolve and approve all detected drift properties in each targeted stack before deployment")
                 if canonical(load_original(self.aws,stack,self.cli.TemplateLoader)) != canonical(self.snapshot_for(stack)[0]):
                     raise ReviewError("Deployed template changed; run a new audit")
-                for logical in {l for s,l,_ in self.staged if s==stack}:
+                for logical in {l for s,l,_ in self.approved if s==stack}:
                     fresh = self.cli.one_drift(self.aws,stack,logical)
                     old = self.evidence[(stack,logical)]
                     if any(canonical(reconcile.observed(fresh,f)) != canonical(reconcile.observed(old,f))
@@ -938,7 +999,7 @@ class ReviewSession:
             saved = write_report(path, report, meta)
             self.report, self.meta, self.last_report = report, meta, str(saved)
             self.evidence = evidence
-            self.snapshots = snapshots; self.staged.clear(); self.change_sets.clear()
+            self.snapshots = snapshots; self.staged.clear(); self.approved.clear(); self.change_sets.clear()
             self.revision = secrets.token_urlsafe(12)
         except self.cli.AuditCancelled:
             self.cancelled = True
@@ -1105,7 +1166,7 @@ class ReviewSession:
                 source.discover(self.source_root,stack,env,self.cli.TemplateLoader,selected=relative)
             self.bindings[(account,stack)] = relative
             self.snapshots.pop(stack,None)
-            self.staged.clear(); self.change_sets.clear()
+            self.staged.clear(); self.approved.clear(); self.change_sets.clear()
             return {"path":relative}
         if action == "folder-picker-start":
             if self.folder_picker is not None:
@@ -1135,7 +1196,7 @@ class ReviewSession:
             if new_root:
                 self.source_identity()
             self.source_root = new_root
-            self.snapshots.clear(); self.staged.clear(); self.change_sets.clear()
+            self.snapshots.clear(); self.staged.clear(); self.approved.clear(); self.change_sets.clear()
             self.bindings.clear()
             self.plans.clear()
             self.revision = secrets.token_urlsafe(12)
@@ -1452,7 +1513,7 @@ def serve(aws, report, meta, directory, cli, templates_dir=None, template_env="a
                 or not hmac.compare_digest(self.headers.get("X-Review-Token", ""), session.token)):
                 self.reply(403, {"error": "Invalid local review session"})
                 return
-            if self.path not in ("/api/review", "/api/plan", "/api/apply", "/api/audit", "/api/status", "/api/verify", "/api/investigate", "/api/profile", "/api/cancel", "/api/pdf", "/api/source-config", "/api/source-stack", "/api/source-bind", "/api/source-catalog", "/api/source-file", "/api/list-audit-stacks", "/api/folder-picker-start", "/api/folder-picker-status", "/api/source-scope", "/api/source-create", "/api/source-scope-bind", "/api/source-home", "/api/stack-tags", "/api/reconcile-review", "/api/reconcile-stage", "/api/reconcile-pending", "/api/reconcile-save", "/api/reconcile-deploy", "/api/reconcile-preview", "/api/reconcile-execute"):
+            if self.path not in ("/api/review", "/api/plan", "/api/apply", "/api/audit", "/api/status", "/api/verify", "/api/investigate", "/api/profile", "/api/cancel", "/api/pdf", "/api/source-config", "/api/source-stack", "/api/source-bind", "/api/source-catalog", "/api/source-file", "/api/list-audit-stacks", "/api/folder-picker-start", "/api/folder-picker-status", "/api/source-scope", "/api/source-create", "/api/source-scope-bind", "/api/source-home", "/api/stack-tags", "/api/reconcile-review", "/api/reconcile-stage", "/api/reconcile-pending", "/api/reconcile-approve", "/api/reconcile-save", "/api/reconcile-deploy", "/api/reconcile-preview", "/api/reconcile-execute"):
                 self.reply(404, {"error": "Not found"})
                 return
             try:

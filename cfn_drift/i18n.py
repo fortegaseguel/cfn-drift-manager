@@ -200,3 +200,9 @@ ES.update({
 })
 ES.update({"Review differences":"Revisar diferencias","Generated locally by CFN Drift Manager · Audit snapshot.":"Generado localmente por CFN Drift Manager · Resultado de auditoría."})
 ES.update({"Run the audit to capture the linked template.":"Ejecuta la auditoría para capturar el template vinculado."})
+ES.update({
+    "Approved decisions":"decisiones aprobadas","Approved":"Aprobado","Not approved":"Sin aprobar",
+    "Approve individual decisions or a whole stack. Unapproved stacks will not be deployed.":"Aprueba decisiones individuales o un stack completo. Los stacks sin aprobar no se desplegarán.",
+    "Approve at least one pending change first":"Aprueba al menos un cambio pendiente.",
+    "Resolve and approve all detected drift properties in each targeted stack before deployment":"Resuelve y aprueba todas las propiedades desviadas del stack que vas a desplegar."
+})

@@ -152,18 +152,20 @@ For inherited tags or intrinsic values, use the manual editor rather than
 flattening expressions without review. Actual values are only those
 CloudFormation reports. Raw values remain in session memory, not audit reports.
 
-At the bottom, **Save template** writes the staged candidate locally without
+At the bottom, approve individual pending properties or select the checkbox for an entire stack. New or edited decisions start unapproved. Unapproved stacks remain in the audit and are not included in save or deployment.
+
+**Save template** writes only the approved candidate locally without
 deploying. By default it creates a new file; explicitly opting to replace the
 audited local file creates a backup and rejects changed source files.
 The candidate starts from the original deployed template and applies only
-staged property decisions; unselected local edits are not included.
+approved property decisions; unselected local edits are not included.
 YAML comments and formatting are not preserved.
 
 **Deploy** prepares drift-aware CloudFormation UPDATE change sets using
 `--deployment-mode REVERT_DRIFT` and previous parameter values. A current AWS
 CLI supporting this mode is required; there is no silent fallback to a regular
 change set. All detected drift properties in the targeted stacks must have
-decisions; deleted resources require dedicated recovery. Nested-stack updates
+explicitly approved decisions; deleted resources require dedicated recovery. Nested-stack updates
 and templates larger than the inline limit require the normal deployer.
 Review all returned AWS changes, replacements and ignored properties before
 typing `DEPLOY`. The tool requests execution, not completion; multiple stack

@@ -148,3 +148,9 @@ CONSOLE_CSS += """
 #batch-feedback label{display:block;margin:12px 0}
 #batch-feedback input{display:block;width:100%}
 """
+CONSOLE_CSS += """
+.pending-decision{display:flex;align-items:flex-start;gap:12px;margin:8px 0 8px 20px}
+.pending-decision .stack-choice{flex:0 0 130px;padding:4px}
+.pending-decision details{flex:1;min-width:0}
+.pending-decision pre{white-space:pre-wrap;overflow-wrap:anywhere}
+"""
