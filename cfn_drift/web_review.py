@@ -250,7 +250,7 @@ async function browseTemplates(){
     }
   }catch(e){if(generation===scopeGeneration)catalogPanel.replaceChildren(el('p',e.message,'error'));}
 }
-function scheduleSources(){++scopeGeneration;clearTimeout(scopeTimer);scopeTimer=setTimeout(browseTemplates,250);}
+function scheduleSources(){++scopeGeneration;clearTimeout(scopeTimer);if(!document.getElementById('source-menu').hidden)scopeTimer=setTimeout(browseTemplates,250);}
 sourceConfig.addEventListener('click',async()=>{
   sourceConfig.disabled=true;
   const status=document.getElementById('source-status');
@@ -288,7 +288,11 @@ const tabLinks=[...document.querySelectorAll('nav [data-tab]')];
 function selectTab(tab){
   for(const link of tabLinks){if(link.dataset.tab===tab)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');}
   document.getElementById('home-menu').hidden=tab!=='home';
-  document.getElementById('audit-menu').hidden=!['audit','repair'].includes(tab);
+  document.getElementById('audit-menu').hidden=tab==='home';
+  const diagnostic=['verify','investigate'].includes(tab);
+  document.getElementById('diagnostic-resources').hidden=!diagnostic;
+  document.getElementById('run-audit').hidden=diagnostic;
+  document.getElementById('scope-heading').textContent=t(diagnostic?'Stack selection':'Audit configuration');
   document.getElementById('verify-menu').hidden=tab!=='verify';
   document.getElementById('investigate-menu').hidden=tab!=='investigate';
   document.getElementById('audit-results').hidden=!['audit','repair'].includes(tab);
@@ -438,6 +442,7 @@ function paintAuditStacks(){
   auditStackStatus.textContent=stacksLoaded?(allSelected?t('All stacks')+' ('+count+')':count+' '+t('Selected stacks')):t('Loading AWS stacks…');
   updateAuditControls();
   scroll.scrollTop=top;
+  document.dispatchEvent(new Event("stack-scope-change"));
   if(focused){const next=[...auditSelect.querySelectorAll('input')].find(i=>i.dataset.stackId===focused);if(next&&!next.disabled)next.focus({preventScroll:true});}
 }
 auditAll.addEventListener('change',()=>{allSelected=auditAll.checked;selected.clear();persist();paintAuditStacks();scheduleSources();});
@@ -463,7 +468,7 @@ async function loadAuditStacks(){
       scheduleSources();
     }
   }catch(e){accountConnected=false;showAccountContext({});auditStackStatus.textContent=e.message;}
-  finally{stacksLoading=false;updateAuditControls();}
+  finally{stacksLoading=false;updateAuditControls();document.dispatchEvent(new Event("stack-scope-change"));}
 }
 function chooseAuditStack(stack){selected=new Set([stack]);allSelected=false;persist();paintAuditStacks();scheduleSources();}
 auditRefresh.addEventListener('click',loadAuditStacks);
@@ -515,7 +520,7 @@ auditButton.addEventListener('click',async()=>{
     await watchAudit();
   }catch(e){auditStatus.textContent=e.message;auditLocked=false;updateAuditControls();profileSelect.disabled=false;}
 });
-if(document.body.dataset.running==='true')watchAudit();
+if(document.body.dataset.running==='true'&&!document.body.dataset.diagnostic)watchAudit();
 async function pending(){
   const panel=document.getElementById('pending-list'),data=await api('reconcile-pending',null);
   const approved=data.pending.filter(row=>row.approved);
@@ -600,21 +605,172 @@ document.getElementById('deploy-batch').addEventListener('click',async()=>{
 });
 if(document.body.dataset.running!=='true')pending().catch(()=>{});
 
-for(const action of ['verify','investigate']){
-  const button=document.getElementById('run-'+action), output=document.getElementById(action+'-result');
+const diagnosticPanel=document.getElementById('diagnostic-resources');
+const diagnosticSearch=document.getElementById('diagnostic-search'),diagnosticRows=document.getElementById('diagnostic-resource-rows');
+const diagnosticLoad=document.getElementById('load-diagnostic-resources'),diagnosticAll=document.getElementById('diagnostic-select-all');
+const diagnosticCount=document.getElementById('diagnostic-count'),diagnosticMessage=document.getElementById('diagnostic-message');
+const diagnosticStop=document.getElementById('stop-diagnostic-inventory');
+const diagSelection={verify:new Set(),investigate:new Set()};
+let diagInventory=[],diagScope='',diagLoading=false,diagGeneration=0,diagRunning=false,diagAutoScope=null,diagAutoTimer=null;
+const diagnosticMode=()=>tabFromHash()==='investigate'?'investigate':'verify';
+const resourceKey=row=>JSON.stringify([row.stack,row.logical]);
+const scopeId=()=>JSON.stringify(auditTarget()||[]);
+function diagnosticTargets(){
+  const target=auditTarget();
+  return target==='all'?availableStacks.map(s=>s.stack):(target||[]);
+}
+function visibleDiagnosticRows(){
+  const mode=diagnosticMode(),q=normalize(diagnosticSearch.value);
+  return diagInventory.filter(row=>(mode==='verify'||row.type==='AWS::SQS::Queue')&&normalize([row.stack,row.logical,row.type,row.physical].join(' ')).includes(q));
+}
+function syncDiagnosticScope(){
+  const id=scopeId();
+  if(id!==diagScope){
+    diagScope=id;diagGeneration++;diagAutoScope=null;diagInventory=[];diagSelection.verify.clear();diagSelection.investigate.clear();
+    diagnosticMessage.textContent=t('Load resources from the selected stacks.');
+  }
+  paintDiagnosticRows();
+  clearTimeout(diagAutoTimer);
+  if(!diagnosticPanel.hidden&&diagnosticTargets().length===1&&!diagnosticLoad.disabled&&diagAutoScope!==id&&!diagInventory.length){
+    diagAutoTimer=setTimeout(()=>{if(scopeId()===id&&!diagnosticLoad.disabled&&!diagnosticPanel.hidden){diagAutoScope=id;diagnosticLoad.click();}},300);
+  }
+}
+function paintDiagnosticRows(){
+  const mode=diagnosticMode(),selected=diagSelection[mode],rows=visibleDiagnosticRows();
+  diagnosticRows.replaceChildren();
+  for(const row of rows){
+    const key=resourceKey(row),tr=el('tr'),check=el('input');check.type='checkbox';check.checked=selected.has(key);check.disabled=diagLoading||diagRunning;
+    check.setAttribute('aria-label',row.logical);tr.classList.toggle('is-selected',check.checked);
+    const td=el('td',undefined,'audit-check-cell');td.append(check);
+    const name=el('td');name.append(el('strong',row.logical),el('div',row.stack.split('/')[1]||row.stack,'muted'));
+    const type=el('td',row.type),status=el('td',row.status);
+    tr.append(td,name,type,status);diagnosticRows.append(tr);
+    check.addEventListener('change',()=>{if(check.checked)selected.add(key);else selected.delete(key);tr.classList.toggle('is-selected',check.checked);updateDiagnosticControls();});
+    tr.addEventListener('click',event=>{if(event.target!==check&&!check.disabled)check.click();});
+  }
+  if(!rows.length){const tr=el('tr'),td=el('td',t(diagLoading?'Loading resources…':'No matching resources.'),'audit-empty');td.colSpan=4;tr.append(td);diagnosticRows.append(tr);}
+  updateDiagnosticControls();
+}
+function updateDiagnosticControls(){
+  const mode=diagnosticMode(),selected=diagSelection[mode],rows=visibleDiagnosticRows(),checked=rows.filter(r=>selected.has(resourceKey(r))).length;
+  diagnosticAll.checked=rows.length>0&&checked===rows.length;diagnosticAll.indeterminate=checked>0&&checked<rows.length;
+  diagnosticAll.disabled=diagLoading||diagRunning||!rows.length;
+  document.getElementById('clear-diagnostic-resources').disabled=diagLoading||diagRunning||!selected.size;
+  diagnosticCount.textContent=rows.length+' '+t('Resources')+' · '+selected.size+' '+t('Selected resources');
+  diagnosticLoad.disabled=diagLoading||diagRunning||!accountConnected||!diagnosticTargets().length||auditLocked;
+  diagnosticStop.hidden=!diagLoading;
+  for(const action of ['verify','investigate'])document.getElementById('run-'+action).disabled=diagLoading||diagRunning||!diagSelection[action].size||auditLocked;
+}
+diagnosticLoad.addEventListener('click',async()=>{
+  const targets=diagnosticTargets(),generation=++diagGeneration;if(!targets.length)return;
+  diagAutoScope=scopeId();diagLoading=true;diagInventory=[];diagSelection.verify.clear();diagSelection.investigate.clear();paintDiagnosticRows();
+  let errors=[];
+  for(let i=0;i<targets.length&&generation===diagGeneration;i++){
+    diagnosticMessage.textContent=t('Loading resources…')+' '+(i+1)+' / '+targets.length;
+    try{const data=await api('diagnostic-inventory',null,{stack:targets[i]});if(generation===diagGeneration)diagInventory.push(...data.resources);}
+    catch(e){errors.push((targets[i].split('/')[1]||targets[i])+': '+e.message);}
+    if(generation===diagGeneration)paintDiagnosticRows();
+  }
+  diagLoading=false;diagnosticStop.disabled=false;
+  if(generation===diagGeneration){diagnosticMessage.textContent=errors.length?errors.join('\\n'):t('Resource inventory loaded.');}
+  else diagnosticMessage.textContent=t('Inventory loading stopped.');
+  paintDiagnosticRows();
+});
+diagnosticStop.addEventListener('click',()=>{diagGeneration++;diagnosticMessage.textContent=t('Stopping after the current request…');diagnosticStop.disabled=true;});
+diagnosticSearch.addEventListener('input',()=>{document.getElementById('diagnostic-resource-results').open=true;paintDiagnosticRows();});
+diagnosticAll.addEventListener('change',()=>{const selected=diagSelection[diagnosticMode()];for(const row of visibleDiagnosticRows()){const key=resourceKey(row);if(diagnosticAll.checked)selected.add(key);else selected.delete(key);}paintDiagnosticRows();});
+document.getElementById('clear-diagnostic-resources').addEventListener('click',()=>{diagSelection[diagnosticMode()].clear();paintDiagnosticRows();});
+document.addEventListener('stack-scope-change',syncDiagnosticScope);
+window.addEventListener('hashchange',()=>{syncDiagnosticScope();if(['audit','repair'].includes(tabFromHash()))scheduleSources();});
+const historyMode=document.getElementById('investigate-history');
+historyMode.addEventListener('change',()=>{document.getElementById('historical-settings').hidden=historyMode.value!=='logs';});
+function diagnosticTable(headers){
+  const wrapper=el('div',undefined,'table-wrap'),table=el('table'),thead=el('thead'),tr=el('tr'),body=el('tbody');
+  for(const h of headers)tr.append(el('th',t(h)));thead.append(tr);table.append(thead,body);wrapper.append(table);
+  return [wrapper,body];
+}
+function renderDiagnostic(state){
+  if(!state.mode)return;
+  const mode=state.mode,output=document.getElementById(mode+'-result'),progress=document.getElementById(mode+'-progress'),status=document.getElementById(mode+'-status');
+  const results=state.results||[];
+  progress.hidden=false;progress.max=state.total||1;progress.value=results.length;
+  status.textContent=results.length+' / '+state.total+' · '+(state.running?(state.current||t('Working…')):state.cancelled?t('Cancelled'):t('Completed'));
+  document.getElementById('cancel-'+mode).hidden=!state.running;
+  output.replaceChildren();
+  const [table,body]=diagnosticTable(mode==='verify'?['Stack','Logical ID','Status','Differences']:['Stack','Logical ID','Events found','Coverage']);
+  for(const row of results){
+    const tr=el('tr'),stack=row.stack.split('/')[1]||row.stack;
+    tr.append(el('td',stack),el('td',row.logical));
+    if(row.error){const td=el('td',row.error,'error');td.colSpan=2;tr.append(td);body.append(tr);continue;}
+    if(mode==='verify'){
+      const td=el('td'),tone=row.status==='IN_SYNC'?'ok':row.status==='MODIFIED'?'warn':row.status==='DELETED'?'bad':'';
+      td.append(el('span',row.status,'badge '+tone));tr.append(td);
+      const details=el('details');details.append(el('summary',String(row.comparison?.length||row.differences.length)+' '+t('Differences')));
+      if(row.local_source)sourceStatus(details,row.local_source);
+      if(row.comparison_error)details.append(el('p',row.comparison_error,'muted'));
+      if(row.comparison?.length){
+        for(const d of row.comparison){
+          details.append(el('h4',d.property));
+          const grid=el('div',undefined,'threeway-grid');
+          for(const [label,cell] of [['Local template',d.local],['Deployed template',d.deployed],['AWS actual',d.actual]]){
+            const col=el('div',undefined,'threeway-col');col.append(el('h4',t(label)),el('pre',!cell.known?t('not reported'):cell.present?fmt(cell.value):t('Absent')));grid.append(col);
+          }
+          if(d.expected.known)details.append(el('p',t('Resolved stack expectations')),el('pre',fmt(d.expected.value)));
+          details.append(grid);
+        }
+      }else for(const d of row.differences)diff(details,d.kind+' · '+d.path,d.expected,d.actual);
+      const cell=el('td');cell.append(details);tr.append(cell);
+    }else{
+      const events=row.events||[],td=el('td'),details=el('details');
+      details.append(el('summary',String(events.length)+' '+t('Events found')));
+      if(!events.length)details.append(el('p',t('No matching events in the available history.'),'muted'));
+      else{
+        const [eventTable,eventBody]=diagnosticTable(['Time (UTC)','Principal','Source IP','Result']);
+        for(const e of events){
+          const er=el('tr');er.append(el('td',e.eventTime||'—'),el('td',e.principal||e['userIdentity.arn']||'—'),el('td',e.sourceIPAddress||'—'));
+          const cell=el('td'),event=el('details');event.append(el('summary',e.errorCode||t('No error reported')),el('pre',fmt(e)));cell.append(event);er.append(cell);eventBody.append(er);
+        }
+        details.append(eventTable);
+      }
+      td.append(details);tr.append(td,el('td',row.coverage||'—'));
+    }
+    body.append(tr);
+  }
+  if(results.length)output.append(table);
+}
+async function watchDiagnostic(){
+  diagRunning=true;auditLocked=true;profileSelect.disabled=true;cancelButton.hidden=false;cancelButton.disabled=false;cancelButton.textContent=t("Cancel operation");updateAuditControls();paintDiagnosticRows();
+  try{
+    while(true){
+      const state=await api('diagnostic-status',null);renderDiagnostic(state);
+      if(!state.running)break;
+      await delay(600);
+    }
+  }catch(e){document.getElementById(diagnosticMode()+'-status').textContent=e.message;}
+  finally{diagRunning=false;auditLocked=false;profileSelect.disabled=false;cancelButton.hidden=true;cancelButton.textContent=t("Cancel audit");updateAuditControls();paintDiagnosticRows();if(!accountConnected)loadAuditStacks();}
+}
+for(const mode of ['verify','investigate']){
+  const button=document.getElementById('run-'+mode);
   button.addEventListener('click',async()=>{
-    button.disabled=true;output.textContent=t('Working…');
+    const targets=diagInventory.filter(r=>diagSelection[mode].has(resourceKey(r))).map(r=>({stack:r.stack,logical:r.logical}));
+    if(!targets.length)return;
+    const status=document.getElementById(mode+'-status');button.disabled=true;
     try{
-      const extra={stack:document.getElementById(action+'-stack').value.trim(),logical:document.getElementById(action+'-resource').value.trim()};
-      if(action==='investigate'){
+      const extra={mode,targets};
+      if(mode==='investigate'&&historyMode.value==='logs'){
         extra.log_group=document.getElementById('log-group').value.trim();
         extra.since=document.getElementById('since').value;extra.accept_cost=document.getElementById('accept-cost').checked;
-        if(extra.log_group&&!document.getElementById('accept-cost').checked)throw Error(t('Confirm possible Logs Insights charges first.'));
+        if(!extra.log_group||!extra.since||!extra.accept_cost)throw Error(t('Enter a log group, date and confirm possible charges.'));
       }
-      output.textContent=fmt(await api(action,null,extra));
-    }catch(e){output.textContent=e.message;}finally{button.disabled=false;}
+      await api('diagnostic-start',null,extra);await watchDiagnostic();
+    }catch(e){status.textContent=e.message;updateDiagnosticControls();}
   });
+  document.getElementById('cancel-'+mode).addEventListener('click',async()=>{try{await api('cancel',null);document.getElementById(mode+'-status').textContent=t('Cancelling…');}catch(e){document.getElementById(mode+'-status').textContent=e.message;}});
 }
+syncDiagnosticScope();
+if(document.body.dataset.diagnostic){location.hash=document.body.dataset.diagnostic+'-menu';watchDiagnostic();}
+else if(document.body.dataset.running!=='true')api('diagnostic-status',null).then(renderDiagnostic).catch(()=>{});
+
 """
 
 
@@ -637,6 +793,8 @@ class ReviewSession:
         self.cancelled = False
         self.finalizing = False
         self.worker = None
+        self.diagnostic = {}
+        self.diagnostic_resources = {}
         self.source_root = source.root_path(templates_dir) if templates_dir else None
         self.default_env = template_env
         self.initial_profile = aws.profile
@@ -719,6 +877,7 @@ class ReviewSession:
             self.close_folder_picker()
             self.aws = self.cli.AWS(profile, self.aws.region)
             self.plans.clear()
+            self.diagnostic.clear(); self.diagnostic_resources.clear()
             self.bindings.clear()
             self.evidence.clear(); self.snapshots.clear(); self.staged.clear(); self.approved.clear(); self.change_sets.clear()
             self.report = []
@@ -1137,11 +1296,118 @@ class ReviewSession:
             return evidence, evidence, "Manual review", "Saves evidence and suggested corrections locally. No AWS changes or template deployment.", f"REVIEW {logical}"
         raise ReviewError("Invalid action")
 
+    def diagnostic_inventory(self, data):
+        stack = self.validate_stack(data.get("stack"))
+        rows = self.cli.resources(self.aws, stack)
+        inventory = [{"stack":stack,"logical":r["LogicalResourceId"],"type":r["ResourceType"],
+                      "status":r.get("ResourceStatus",""),"physical":r.get("PhysicalResourceId","")}
+                     for r in rows]
+        for row in inventory:
+            self.diagnostic_resources[(stack,row["logical"])] = row
+        return {"resources":inventory}
+
+    def diagnostic_start(self, data):
+        mode = data.get("mode")
+        if mode not in ("verify","investigate"):
+            raise ReviewError("Invalid diagnostic mode")
+        targets = data.get("targets")
+        if not isinstance(targets,list) or not 0<len(targets)<=1000:
+            raise ReviewError("Select between 1 and 1000 resources")
+        chosen = {}
+        for item in targets:
+            if not isinstance(item,dict):
+                raise ReviewError("Invalid resource selection")
+            stack = self.validate_stack(item.get("stack"))
+            logical = item.get("logical")
+            if not isinstance(logical,str) or not re.fullmatch(r"[A-Za-z0-9]{1,255}",logical):
+                raise ReviewError("Enter a valid logical resource ID")
+            row = self.diagnostic_resources.get((stack,logical))
+            if row is None:
+                raise ReviewError("Load the resource inventory before running diagnostics")
+            if mode=="investigate" and row["type"]!="AWS::SQS::Queue":
+                raise ReviewError("Investigation currently supports SQS queues only")
+            chosen[(stack,logical)] = row
+        group, since = data.get("log_group"),data.get("since")
+        if mode=="investigate" and group:
+            if data.get("accept_cost") is not True:
+                raise ReviewError("Confirm possible Logs Insights charges")
+            if (not isinstance(group,str) or not re.fullmatch(r"[A-Za-z0-9_./#-]{1,512}",group)
+                or not isinstance(since,str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}",since)):
+                raise ReviewError("Enter a valid log group and UTC start date")
+        else:
+            group = since = None
+        self.cancel_event = threading.Event()
+        self.cancelled = self.finalizing = False
+        self.running = True
+        self.diagnostic = {"mode":mode,"total":len(chosen),"results":[],"running":True,"cancelled":False,"current":None}
+        self.worker = threading.Thread(target=self.diagnostic_job,args=(mode,list(chosen.values()),group,since),daemon=True)
+        self.worker.start()
+        return {"running":True}
+
+    def diagnostic_job(self, mode, targets, group, since):
+        try:
+            aws = self.cli.AWS(self.aws.profile,self.aws.region,cancel_event=self.cancel_event)
+            deployed_cache = {}
+            local_listing = None
+            local_context = None
+            for row in targets:
+                aws.check_cancelled()
+                with self.job_lock:
+                    self.diagnostic["current"] = row["logical"]
+                try:
+                    if mode=="verify":
+                        raw = self.cli.one_drift(aws,row["stack"],row["logical"])
+                        result = {**row,"status":raw["StackResourceDriftStatus"],"differences":view(raw,None)["differences"]}
+                        try:
+                            stack,logical = row["stack"],row["logical"]
+                            if stack not in deployed_cache:
+                                deployed_cache[stack] = load_original(aws,stack,self.cli.TemplateLoader)
+                            deployed = deployed_cache[stack]
+                            local = None
+                            if self.source_root:
+                                if local_context is None:
+                                    local_context = self.source_identity(aws)
+                                    local_listing = source.catalog(self.source_root,local_context[1],self.cli.TemplateLoader,check_cancelled=aws.check_cancelled)
+                                account,env = local_context
+                                linked = source.match_catalog(self.source_root,stack,env,self.cli.TemplateLoader,local_listing,self.bindings.get((account,stack)))
+                                if linked["status"]=="ambiguous":
+                                    linked = source.resolve_ambiguous(self.source_root,stack,env,self.cli.TemplateLoader,linked,deployed)
+                                local = linked.get("template")
+                                result["local_source"] = {"status":linked["status"],"path":linked.get("path")}
+                            if logical in deployed.get("Resources",{}):
+                                result["comparison"] = reconcile.rows(raw,deployed,local,logical)
+                        except self.cli.AuditCancelled:
+                            raise
+                        except Exception as exc:
+                            result["comparison_error"] = str(exc)
+                    else:
+                        result = {**row,**self.cli.investigate(aws,row["stack"],row["logical"],group,since)}
+                except self.cli.AuditCancelled:
+                    raise
+                except Exception as exc:
+                    result = {**row,"error":str(exc)}
+                with self.job_lock:
+                    self.diagnostic["results"].append(result)
+        except self.cli.AuditCancelled:
+            with self.job_lock:
+                self.diagnostic["cancelled"] = True
+        finally:
+            with self.job_lock:
+                self.diagnostic["running"] = False
+                self.diagnostic["current"] = None
+                self.running = False
+
+    def diagnostic_status(self):
+        with self.job_lock:
+            return copy.deepcopy(self.diagnostic)
+
     def dispatch(self, action, data):
         if action == "status":
             return self.job_status()
         if data.get("revision") != self.revision:
             raise ReviewError("Audit or AWS profile changed; reload the page before continuing")
+        if action == "diagnostic-status":
+            return self.diagnostic_status()
         if action == "cancel":
             with self.job_lock:
                 if not self.running:
@@ -1154,6 +1420,10 @@ class ReviewSession:
             raise ReviewError("Audit is running; wait or cancel before starting another action")
         if action == "profile":
             return self.switch_profile(data.get("profile"))
+        if action == "diagnostic-inventory":
+            return self.diagnostic_inventory(data)
+        if action == "diagnostic-start":
+            return self.diagnostic_start(data)
         if action == "list-audit-stacks":
             account, env = self.source_identity()
             result = {"profile": self.aws.profile, "region": self.aws.region, "account": account, "environment": env}
@@ -1309,6 +1579,7 @@ class ReviewSession:
                     {k:v for k,v in local.items() if k != "Resources"})
             return linked
         if action == "audit":
+            self.diagnostic.clear(); self.diagnostic_resources.clear()
             stack = self.scope(data.get("stack"))
             self.close_folder_picker()
             self.plans.clear()
@@ -1434,7 +1705,7 @@ class ReviewSession:
 <div class="threeway-grid"><div><h3>Stacks</h3><strong id="home-stacks">—</strong></div><div><h3>Local templates</h3><strong id="home-templates">—</strong></div></div>
 <h3>Stacks and tags</h3><div id="home-stack-list"></div></div></section>
 <section class="card control-panel" id="audit-menu">
-<div class="panel-heading"><h2>Audit configuration</h2></div>
+<div class="panel-heading"><h2 id="scope-heading">Audit configuration</h2></div>
 <div class="panel-body">
 <div class="audit-toolbar">
 <label class="field audit-search"><span>Search stacks</span><input type="search" id="audit-stack-search" placeholder="Search stacks…"></label>
@@ -1449,25 +1720,26 @@ class ReviewSession:
 <progress id="audit-bar" aria-label="Audit progress" hidden></progress>
 <p id="audit-status" class="audit-feedback" aria-live="polite"></p>
 </div></section>
+<section class="card control-panel" id="diagnostic-resources" hidden>
+<div class="panel-heading"><h2>Resource selection</h2></div><div class="panel-body">
+<div class="audit-toolbar"><label class="field audit-search"><span>Search resources</span><input type="search" id="diagnostic-search" placeholder="Logical ID, stack, type or physical ID"></label><button id="load-diagnostic-resources" type="button">Load resources</button><button id="stop-diagnostic-inventory" type="button" hidden>Stop loading</button></div>
+<details class="audit-results-disclosure" id="diagnostic-resource-results" open><summary><strong>Resource results</strong><span id="diagnostic-count" class="muted"></span></summary>
+<div class="audit-selection-tools"><label class="stack-choice"><input id="diagnostic-select-all" type="checkbox"> Select matching resources</label><button id="clear-diagnostic-resources" type="button">Clear selection</button></div>
+<div class="audit-list-scroll"><table class="audit-stack-table diagnostic-table"><colgroup><col class="audit-checkbox-col"><col><col class="diagnostic-type-col"><col class="audit-status-col"></colgroup><thead><tr><th><span class="sr-only">Select</span></th><th>Logical ID / Stack</th><th>Resource type</th><th>Status</th></tr></thead><tbody id="diagnostic-resource-rows"></tbody></table></div></details>
+<p class="muted" id="diagnostic-message" aria-live="polite"></p></div></section>
 <section class="card control-panel" id="verify-menu" hidden>
-<div class="panel-heading"><h2>Verify resource</h2></div>
-<div class="panel-body"><div class="field-row">
-<label class="field"><span>Stack</span><input id="verify-stack" placeholder="Stack name or ARN"></label>
-<label class="field"><span>Logical ID</span><input id="verify-resource" placeholder="Resource logical ID"></label>
-<div class="field-actions"><button type="button" class="btn-primary" id="run-verify">Verify</button></div>
-</div><pre id="verify-result" class="result"></pre></div></section>
+<div class="panel-heading"><h2>Verify resource</h2></div><div class="panel-body">
+<div class="field-actions"><button type="button" id="cancel-verify" hidden>Cancel</button><button type="button" class="btn-primary" id="run-verify">Verify selected resources</button></div>
+<progress id="verify-progress" hidden></progress><p id="verify-status" aria-live="polite"></p><div id="verify-result" class="diagnostic-output"></div></div></section>
 <section class="card control-panel" id="investigate-menu" hidden>
-<div class="panel-heading"><h2>Investigate deletion</h2></div>
-<div class="panel-body">
+<div class="panel-heading"><h2>Investigate deletion</h2></div><div class="panel-body">
 <p class="muted">SQS only. CloudTrail Event History covers the last 90 days. Historical Logs Insights queries may incur charges.</p>
-<div class="field-row"><label class="field"><span>Stack</span><input id="investigate-stack" placeholder="Stack name or ARN"></label>
-<label class="field"><span>Logical ID</span><input id="investigate-resource" placeholder="Resource logical ID"></label></div>
-<div class="field-row" style="margin-top:14px">
-<label class="field"><span>CloudWatch log group (optional)</span><input id="log-group"></label>
+<label class="field"><span>Evidence source</span><select id="investigate-history"><option value="events">CloudTrail Event History (90 days)</option><option value="logs">Historical CloudWatch Logs Insights</option></select></label>
+<div id="historical-settings" hidden><div class="field-row"><label class="field"><span>CloudWatch log group</span><input id="log-group"></label>
 <label class="field"><span>UTC date</span><input id="since" type="date"></label></div>
-<label class="field-check"><input type="checkbox" id="accept-cost"> Accept possible Logs Insights charges</label>
-<div class="field-actions"><button type="button" class="btn-primary" id="run-investigate">Investigate</button></div>
-<pre id="investigate-result" class="result"></pre></div></section>
+<label class="field-check"><input type="checkbox" id="accept-cost"> Accept possible Logs Insights charges</label></div>
+<div class="field-actions"><button id="cancel-investigate" type="button" hidden>Cancel</button><button type="button" class="btn-primary" id="run-investigate">Investigate selected resources</button></div>
+<progress id="investigate-progress" hidden></progress><p id="investigate-status" aria-live="polite"></p><div id="investigate-result" class="diagnostic-output"></div></div></section>
 """
         sidebar, menu = static_markup(lang, sidebar), static_markup(lang, menu)
         root_value = html_escape(str(self.source_root)) if self.source_root else ""
@@ -1502,7 +1774,7 @@ class ReviewSession:
         report_body = report_body.replace(t("Generated locally by CFN Drift Manager · Audit snapshot. Live reviews recheck AWS before any action."),t("Generated locally by CFN Drift Manager · Audit snapshot."))
         report_body = re.sub(r'<button type="button" class="source-stack"[^>]*>.*?</button><div class="review-panel" aria-live="polite"></div>', "", report_body)
         head = head.replace("</head>", "<style>"+CONSOLE_CSS+"</style></head>", 1)
-        return (head + f'<body class="console" data-running="{str(self.running).lower()}" data-region="{html_escape(self.aws.region)}">'
+        return (head + f'<body class="console" data-running="{str(self.running).lower()}" data-region="{html_escape(self.aws.region)}" data-diagnostic="{html_escape(self.diagnostic.get("mode","") if self.diagnostic.get("running") else "")}">'
                 + topbar + '<div class="console-shell">' + sidebar
                 + f'<main class="workspace"><h1 class="page-title" id="page-title">{t("Audit stacks")}</h1>'
                 + menu + '<div id="audit-results">' + snapshot + report_body
@@ -1544,12 +1816,12 @@ def serve(aws, report, meta, directory, cli, templates_dir=None, template_env="a
                 or not hmac.compare_digest(self.headers.get("X-Review-Token", ""), session.token)):
                 self.reply(403, {"error": "Invalid local review session"})
                 return
-            if self.path not in ("/api/review", "/api/plan", "/api/apply", "/api/audit", "/api/status", "/api/verify", "/api/investigate", "/api/profile", "/api/cancel", "/api/pdf", "/api/source-config", "/api/source-stack", "/api/source-bind", "/api/source-catalog", "/api/source-file", "/api/list-audit-stacks", "/api/folder-picker-start", "/api/folder-picker-status", "/api/source-scope", "/api/source-create", "/api/source-scope-bind", "/api/source-home", "/api/stack-tags", "/api/reconcile-review", "/api/reconcile-stage", "/api/reconcile-pending", "/api/reconcile-approve", "/api/reconcile-save", "/api/reconcile-deploy", "/api/reconcile-preview", "/api/reconcile-execute"):
+            if self.path not in ("/api/review", "/api/plan", "/api/apply", "/api/audit", "/api/status", "/api/verify", "/api/investigate", "/api/profile", "/api/cancel", "/api/pdf", "/api/source-config", "/api/source-stack", "/api/source-bind", "/api/source-catalog", "/api/source-file", "/api/list-audit-stacks", "/api/folder-picker-start", "/api/folder-picker-status", "/api/source-scope", "/api/source-create", "/api/source-scope-bind", "/api/source-home", "/api/stack-tags", "/api/reconcile-review", "/api/reconcile-stage", "/api/reconcile-pending", "/api/reconcile-approve", "/api/reconcile-save", "/api/reconcile-deploy", "/api/reconcile-preview", "/api/reconcile-execute", "/api/diagnostic-inventory", "/api/diagnostic-start", "/api/diagnostic-status"):
                 self.reply(404, {"error": "Not found"})
                 return
             try:
                 size = int(self.headers.get("Content-Length", "0"))
-                if not 0 < size <= 16384 or self.headers.get("Content-Type") != "application/json":
+                if not 0 < size <= (262144 if self.path == "/api/diagnostic-start" else 16384) or self.headers.get("Content-Type") != "application/json":
                     raise ReviewError("Invalid request")
                 data = json.loads(self.rfile.read(size))
                 if not isinstance(data, dict):

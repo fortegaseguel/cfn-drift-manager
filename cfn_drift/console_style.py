@@ -181,3 +181,15 @@ CONSOLE_CSS += """
 .pending-decision details{flex:1;min-width:0}
 .pending-decision pre{white-space:pre-wrap;overflow-wrap:anywhere}
 """
+CONSOLE_CSS += """
+.console .diagnostic-type-col{width:28%}
+.console .diagnostic-table td{overflow-wrap:anywhere}
+.console .diagnostic-output{margin-top:14px;min-width:0}
+.console .diagnostic-output details summary{cursor:pointer;color:#146b86;font-weight:600}
+.console .diagnostic-output details pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:350px;overflow:auto}
+.console .diagnostic-output td{vertical-align:top}
+.console .diagnostic-output .table-wrap{max-width:100%}
+.console #diagnostic-message{white-space:pre-line;overflow-wrap:anywhere}
+.console #historical-settings{margin:14px 0}
+@media(max-width:650px){.console .diagnostic-type-col{width:24%}.console .diagnostic-table .audit-status-col{width:85px}}
+"""

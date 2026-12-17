@@ -73,8 +73,8 @@ drift detection and repairs require explicit actions. Ctrl+C stops the local ser
   Review the candidate in Git and deploy through your regular workflow. It does
   not overwrite the source template or update CloudFormation automatically.
 - **Manual review:** when an automatic action is blocked, inspect per-tag recommendations (including inherited stack tags and parameter references) and save a private review-only JSON bundle. It is not a deployable template and makes no AWS changes.
-- **Verify:** fresh drift detection for an individual resource.
-- **Investigate:** SQS CloudTrail deletion investigation; optional historical
+- **Verify:** reuse the active account and selected stacks, load/search the resource inventory, select one or many resources and run fresh drift detection. Expand results to compare AWS actual, resolved expectations, deployed template and matching local source when available.
+- **Investigate:** select one or more SQS resources from the same inventory. Inspect CloudTrail deletion events as expandable rows, including timestamp, identity, IP and evidence coverage; optional historical
   Logs Insights queries require a cost acknowledgement.
 
 `--report-dir` sets the local export directory. Alternatively, add `--serve`
@@ -290,3 +290,5 @@ References:
 - [CloudFormation drift detection](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-stack-drift.html)
 - [Drift-aware change sets](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/drift-aware-change-sets.html)
 - [SQS CloudTrail logging](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/logging-using-cloudtrail.html)
+
+Verification and investigation jobs run sequentially with progress and local cancellation. Completed diagnostic results remain available after cancellation; in-flight AWS work or historical queries may continue on AWS. Diagnostic jobs are read-only and do not overwrite the audit report.

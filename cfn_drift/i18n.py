@@ -217,3 +217,25 @@ ES.update({
     "Save a new YAML file instead of overwriting a JSON template":"Guarda un archivo YAML nuevo en lugar de sobrescribir el template JSON.",
     "Saves a NEW YAML template candidate locally. Does not deploy or edit your source repository.":"Guarda un NUEVO template candidato YAML local. No despliega ni modifica tu repositorio fuente."
 })
+ES.update({
+    "Stack selection":"Selección de stacks","Resource selection":"Selección de recursos",
+    "Search resources":"Buscar recursos","Logical ID, stack, type or physical ID":"ID lógico, stack, tipo o ID físico",
+    "Load resources":"Cargar recursos","Stop loading":"Detener carga","Resource results":"Resultados de recursos",
+    "Select matching resources":"Seleccionar recursos coincidentes","Logical ID / Stack":"ID lógico / stack",
+    "Load resources from the selected stacks.":"Carga los recursos de los stacks seleccionados.",
+    "Loading resources…":"Cargando recursos…","No matching resources.":"No hay recursos coincidentes.",
+    "Selected resources":"recursos seleccionados","Resource inventory loaded.":"Inventario de recursos cargado.",
+    "Inventory loading stopped.":"Carga de inventario detenida.","Stopping after the current request…":"Deteniendo después de la consulta actual…",
+    "Verify selected resources":"Verificar recursos seleccionados","Investigate selected resources":"Investigar recursos seleccionados",
+    "Evidence source":"Fuente de evidencia","CloudTrail Event History (90 days)":"Historial de eventos CloudTrail (90 días)",
+    "Historical CloudWatch Logs Insights":"Histórico de CloudWatch Logs Insights","CloudWatch log group":"Grupo de logs de CloudWatch",
+    "Enter a log group, date and confirm possible charges.":"Ingresa grupo de logs, fecha y confirma posibles cargos.",
+    "Events found":"Eventos encontrados","Coverage":"Cobertura","Time (UTC)":"Hora (UTC)","Principal":"Identidad",
+    "Source IP":"IP de origen","Result":"Resultado","No error reported":"Sin error informado",
+    "No matching events in the available history.":"No hay eventos coincidentes en el historial disponible.",
+    "Completed":"Completado","Cancelled":"Cancelado","Cancelling…":"Cancelando…",
+    "Load the resource inventory before running diagnostics":"Carga el inventario de recursos antes de ejecutar el diagnóstico.",
+    "Select between 1 and 1000 resources":"Selecciona entre 1 y 1000 recursos."
+})
+
+ES.update({"Cancel operation":"Cancelar operación"})

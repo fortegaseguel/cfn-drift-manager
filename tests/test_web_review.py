@@ -307,6 +307,74 @@ class ReviewTests(unittest.TestCase):
             self.assertIn('input[type="checkbox"]{appearance:auto;accent-color:var(--accent);width:16px',CONSOLE_CSS)
             self.assertIn('table-layout:fixed',CONSOLE_CSS)
 
+    def test_diagnostic_inventory_and_multiple_verifications(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s=self.session(tmp)
+            req={"revision":s.revision}
+            rows=[{"LogicalResourceId":"Queue","ResourceType":"AWS::SQS::Queue","ResourceStatus":"CREATE_COMPLETE"},
+                  {"LogicalResourceId":"Other","ResourceType":"AWS::SQS::Queue","ResourceStatus":"CREATE_COMPLETE"}]
+            with patch.object(cli,"resources",return_value=rows):
+                inventory=s.dispatch("diagnostic-inventory",{**req,"stack":"demo"})
+            self.assertEqual(len(inventory["resources"]),2)
+            aws=Mock()
+            targets=[{"stack":"demo","logical":"Queue"},{"stack":"demo","logical":"Other"}]
+            with patch.object(cli,"AWS",return_value=aws),patch.object(cli,"one_drift",side_effect=[DRIFT,cli.Failure("unsupported")]) as detect,patch("cfn_drift.web_review.load_original",return_value=TEMPLATE):
+                s.dispatch("diagnostic-start",{**req,"mode":"verify","targets":targets})
+                s.worker.join(2)
+                result=s.dispatch("diagnostic-status",req)
+            self.assertFalse(result["running"])
+            self.assertEqual(len(result["results"]),2)
+            self.assertEqual(result["results"][0]["status"],"MODIFIED")
+            self.assertEqual(result["results"][0]["comparison"][0]["actual"]["value"],60)
+            self.assertEqual(result["results"][1]["error"],"unsupported")
+            self.assertEqual(detect.call_count,2)
+            self.assertEqual(s.report,REPORT)
+
+    def test_investigation_requires_supported_resource_and_cost_confirmation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s=self.session(tmp);req={"revision":s.revision,"mode":"investigate"}
+            s.diagnostic_resources[("demo","Queue")]={"stack":"demo","logical":"Queue","type":"AWS::SQS::Queue"}
+            s.diagnostic_resources[("demo","Bucket")]={"stack":"demo","logical":"Bucket","type":"AWS::S3::Bucket"}
+            with self.assertRaisesRegex(ReviewError,"SQS"):
+                s.dispatch("diagnostic-start",{**req,"targets":[{"stack":"demo","logical":"Bucket"}]})
+            with self.assertRaisesRegex(ReviewError,"charges"):
+                s.dispatch("diagnostic-start",{**req,"targets":[{"stack":"demo","logical":"Queue"}],"log_group":"logs","since":"2026-01-01"})
+            with self.assertRaisesRegex(ReviewError,"inventory"):
+                s.dispatch("diagnostic-start",{**req,"targets":[{"stack":"demo","logical":"Unknown"}]})
+            self.assertFalse(s.running)
+
+    def test_diagnostic_cancellation_preserves_completed_results(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s=self.session(tmp);req={"revision":s.revision}
+            rows=[{"stack":"demo","logical":v,"type":"AWS::SQS::Queue"} for v in ("Queue","Other")]
+            s.diagnostic_resources.update({(r["stack"],r["logical"]):r for r in rows})
+            started=threading.Event()
+            def run(aws,stack,logical,*args):
+                if logical=="Queue":
+                    return {"events":[],"coverage":"test"}
+                started.set()
+                while not s.cancel_event.wait(0.01):
+                    pass
+                raise cli.AuditCancelled()
+            with patch.object(cli,"AWS",return_value=Mock()),patch.object(cli,"investigate",side_effect=run):
+                s.dispatch("diagnostic-start",{**req,"mode":"investigate","targets":rows})
+                self.assertTrue(started.wait(1))
+                s.dispatch("cancel",req)
+                s.worker.join(2)
+            result=s.dispatch("diagnostic-status",req)
+            self.assertTrue(result["cancelled"])
+            self.assertEqual(len(result["results"]),1)
+            self.assertFalse(s.running)
+
+    def test_diagnostic_shared_scope_and_result_containers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            page=self.session(tmp).page("es")
+            for key in ("diagnostic-resources","diagnostic-search","diagnostic-resource-results","diagnostic-select-all","run-verify","run-investigate","verify-progress","investigate-progress"):
+                self.assertIn('id="'+key+'"',page)
+            self.assertNotIn('id="verify-stack"',page)
+            self.assertNotIn('id="investigate-stack"',page)
+            self.assertIn("Verificar recursos seleccionados",page)
+
 
 if __name__ == "__main__":
     unittest.main()

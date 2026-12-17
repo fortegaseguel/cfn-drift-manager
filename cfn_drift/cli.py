@@ -368,7 +368,7 @@ def investigate(aws, stack, logical, log_group=None, since=None):
                         "statistics": result.get("statistics")}
             if result["status"] not in ("Scheduled", "Running") or time.monotonic() >= deadline:
                 raise Failure("CloudWatch query did not complete; query ID: " + qid)
-            time.sleep(3)
+            aws.pause(3) if hasattr(aws,"pause") else time.sleep(3)
     events = aws.call("cloudtrail", "lookup-events", "--lookup-attributes",
                       "AttributeKey=EventName,AttributeValue=DeleteQueue").get("Events", [])
     result = []
