@@ -244,5 +244,45 @@ class ReviewTests(unittest.TestCase):
             self.assertIn("Inventario de recursos" if lang=="es" else "Resource inventory",text)
 
 
+    def test_audit_stack_selector_for_active_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = self.session(tmp)
+            rows = [
+                {"StackName":"z-stack", "StackId":"arn:z", "StackStatus":"UPDATE_COMPLETE"},
+                {"StackName":"a-stack", "StackId":"arn:a", "StackStatus":"CREATE_COMPLETE", "ParentId":"arn:p"},
+                {"StackName":"deleted", "StackId":"arn:d", "StackStatus":"DELETE_COMPLETE"},
+            ]
+            s.aws.call.return_value = {"StackSummaries":rows}
+            req = {"revision": s.revision}
+            result = s.dispatch("list-audit-stacks", req)
+            self.assertEqual([row["name"] for row in result["stacks"]], ["a-stack","z-stack"])
+            self.assertTrue(result["stacks"][0]["nested"])
+            self.assertEqual(result["profile"], "test")
+            self.assertEqual(result["region"], "us-east-1")
+            s.aws.call.assert_called_once_with("cloudformation", "list-stacks")
+            with self.assertRaises(ReviewError):
+                s.dispatch("list-audit-stacks", {"revision":"stale"})
+            s.running = True
+            with self.assertRaises(ReviewError):
+                s.dispatch("list-audit-stacks", req)
+
+    def test_native_picker_only_on_explicit_request(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = self.session(tmp)
+            req = {"revision":s.revision}
+            picker = Mock()
+            picker.poll.side_effect = [{"running":True}, {"running":False,"path":tmp}]
+            with patch("cfn_drift.web_review.FolderPicker", return_value=picker) as factory:
+                self.assertIn('id="choose-source-folder"', s.page())
+                factory.assert_not_called()
+                s.dispatch("folder-picker-start", {**req,"initial":tmp,"lang":"es"})
+                self.assertEqual(s.dispatch("folder-picker-status",req), {"running":True})
+                self.assertEqual(s.dispatch("folder-picker-status",req)["path"], tmp)
+                self.assertIsNone(s.source_root)  # choosing is not linking
+                self.assertIsNone(s.folder_picker)
+                picker.close.assert_called_once()
+                factory.assert_called_once_with(tmp,"es")
+
+
 if __name__ == "__main__":
     unittest.main()

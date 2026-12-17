@@ -20,6 +20,7 @@ from .i18n import ES, tr, language, static_markup
 from .review import ReviewError, snapshot, view, adopt_candidate, save_candidate, canonical, manual_resolution, property_root, load_original, object_value
 
 from . import local_source as source
+from .folder_picker import FolderPicker
 
 SCRIPT = """
 const t=(text,params={})=>(translations[text]||text).replace(/\\{(\\w+)\\}/g,(m,k)=>params[k]??m);
@@ -255,7 +256,7 @@ async function showTemplate(row,panel,stacks){
         const b=document.querySelector('button.source-stack[data-source-stack="'+chosen.audit_key+'"]');
         if(b){location.hash='stack-'+chosen.audit_key;selectTab('repair');await stackSource(b,row.path);b.scrollIntoView({block:'center'});}
       }else{
-        selectTab('audit');location.hash='audit-menu';document.getElementById('audit-stack').value=chosen.stack;
+        selectTab('audit');location.hash='audit-menu';chooseAuditStack(chosen.stack);
         document.getElementById('audit-menu').scrollIntoView({block:'start'});
         document.getElementById('audit-status').textContent=t('Run the audit, then return to the template inventory to compare.');
       }
@@ -278,6 +279,24 @@ sourceConfig.addEventListener('click',async()=>{
     await api('source-config',null,{root:document.getElementById('source-root').value,environment:document.getElementById('source-env').value,reset_environment:document.getElementById('source-env').dataset.changed==='true'});
     location.reload();
   }catch(e){status.textContent=e.message;sourceConfig.disabled=false;}
+});
+const chooseFolder=document.getElementById('choose-source-folder');
+chooseFolder.addEventListener('click',async()=>{
+  const input=document.getElementById('source-root'),status=document.getElementById('source-status');
+  chooseFolder.disabled=true;sourceConfig.disabled=true;status.textContent=t('Select a folder in your desktop dialog…');
+  try{
+    await api('folder-picker-start',null,{initial:input.value,lang:document.documentElement.lang});
+    while(true){
+      const result=await api('folder-picker-status',null);
+      if(!result.running){
+        if(result.path){input.value=result.path;status.textContent=t('Folder selected. Click Link directory to confirm.');}
+        else status.textContent=t('Folder selection cancelled.');
+        break;
+      }
+      await new Promise(resolve=>setTimeout(resolve,350));
+    }
+  }catch(e){status.textContent=e.message;}
+  finally{chooseFolder.disabled=false;sourceConfig.disabled=false;}
 });
 function maybeReview(item){
   if(!item||(!['MODIFIED','DELETED'].includes(item.dataset.status)&&!document.getElementById('source-root').value))return;
@@ -380,17 +399,76 @@ maybeReview(document.getElementById(hash.slice(1)));
 const auditButton=document.getElementById('run-audit'), auditStatus=document.getElementById('audit-status'), auditBar=document.getElementById('audit-bar');
 const profileSelect=document.getElementById('aws-profile'), profileStatus=document.getElementById('profile-status');
 const cancelButton=document.getElementById('cancel-audit');
+const auditSelect=document.getElementById('audit-stack'), auditSearch=document.getElementById('audit-stack-search');
+const auditManual=document.getElementById('audit-stack-manual'), auditManualRow=document.getElementById('audit-manual-row');
+const auditRefresh=document.getElementById('refresh-audit-stacks'), auditStackStatus=document.getElementById('audit-stack-status');
+let availableStacks=[], stacksLoaded=false, stacksLoading=false, auditLocked=document.body.dataset.running==='true';
+function auditTarget(){
+  return auditSelect.value==='__manual__'?auditManual.value.trim():auditSelect.value;
+}
+function updateAuditControls(){
+  auditManualRow.hidden=auditSelect.value!=='__manual__';
+  auditSelect.disabled=auditLocked;
+  auditManual.disabled=auditLocked;
+  auditSearch.disabled=auditLocked||stacksLoading;
+  auditRefresh.disabled=auditLocked||stacksLoading;
+  auditButton.disabled=auditLocked||!auditTarget()||(stacksLoading&&auditSelect.value!=='__manual__');
+}
+function paintAuditStacks(){
+  const prior=auditSelect.value, q=auditSearch.value.trim().toLowerCase();
+  const rows=availableStacks.filter(row=>[row.name,row.stack,row.status].join(' ').toLowerCase().includes(q));
+  const placeholder=el('option',t('Choose a stack'));placeholder.value='';
+  const all=el('option',t('All stacks')+(stacksLoaded?' ('+availableStacks.length+')':''));all.value='all';all.disabled=!stacksLoaded||!availableStacks.length;
+  const manual=el('option',t('Enter name or ARN manually'));manual.value='__manual__';
+  auditSelect.replaceChildren(placeholder,all);
+  for(const stack of rows){
+    const option=el('option',stack.name+' · '+stack.status+(stack.nested?' · '+t('Nested'):''));option.value=stack.stack;
+    auditSelect.append(option);
+  }
+  auditSelect.append(manual);
+  if([...auditSelect.options].some(option=>option.value===prior&&!option.disabled))auditSelect.value=prior;
+  else auditSelect.value='';
+  if(stacksLoaded)auditStackStatus.textContent=t('{shown} of {total} stacks in this profile and region',{shown:rows.length,total:availableStacks.length});
+  updateAuditControls();
+}
+async function loadAuditStacks(){
+  if(auditLocked||stacksLoading)return;
+  stacksLoading=true;stacksLoaded=false;availableStacks=[];paintAuditStacks();
+  auditStackStatus.textContent=t('Loading AWS stacks…');
+  try{
+    const data=await api('list-audit-stacks',null);
+    availableStacks=data.stacks;stacksLoaded=true;
+    paintAuditStacks();
+  }catch(e){
+    auditStackStatus.textContent=t('Could not list stacks. Enter a name or ARN manually.')+' '+e.message;
+  }finally{stacksLoading=false;updateAuditControls();}
+}
+function chooseAuditStack(stack){
+  auditSearch.value='';paintAuditStacks();
+  if(availableStacks.some(row=>row.stack===stack)){
+    auditSelect.value=stack;
+  }else{
+    auditSelect.value='__manual__';auditManual.value=stack;
+  }
+  updateAuditControls();
+}
+auditRefresh.addEventListener('click',loadAuditStacks);
+auditSearch.addEventListener('input',paintAuditStacks);
+auditSelect.addEventListener('change',updateAuditControls);
+auditManual.addEventListener('input',updateAuditControls);
+updateAuditControls();
+if(!auditLocked)loadAuditStacks();
 const originalProfile=profileSelect.value;
 profileSelect.addEventListener('change',async()=>{
   const chosen=profileSelect.value;
   if(!window.confirm(t('Switch AWS profile? The current audit view and pending plans will be cleared.'))){
     profileSelect.value=originalProfile;return;
   }
-  profileSelect.disabled=true;
+  profileSelect.disabled=true;auditLocked=true;updateAuditControls();
   try{
     await api('profile',null,{profile:chosen||null});
     location.replace(location.pathname+location.search);
-  }catch(e){profileStatus.textContent=e.message;profileSelect.value=originalProfile;profileSelect.disabled=false;}
+  }catch(e){profileStatus.textContent=e.message;profileSelect.value=originalProfile;profileSelect.disabled=false;auditLocked=false;updateAuditControls();}
 });
 cancelButton.addEventListener('click',async()=>{
   cancelButton.disabled=true;
@@ -399,7 +477,7 @@ cancelButton.addEventListener('click',async()=>{
 });
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function watchAudit(){
-  auditButton.disabled=true;profileSelect.disabled=true;cancelButton.hidden=false;
+  auditLocked=true;updateAuditControls();profileSelect.disabled=true;cancelButton.hidden=false;
   try{
     while(true){
       const s=await api('status',null);
@@ -408,20 +486,21 @@ async function watchAudit(){
       cancelButton.disabled=Boolean(s.cancelling||s.finalizing);
       if(!s.running){
         cancelButton.hidden=true;
-        if(s.cancelled){auditStatus.textContent=s.phase&&s.running?s.message.replace(s.phase,t(s.phase)):t(s.message);profileSelect.disabled=false;auditButton.disabled=false;return;}
+        if(s.cancelled){auditStatus.textContent=s.phase&&s.running?s.message.replace(s.phase,t(s.phase)):t(s.message);profileSelect.disabled=false;auditLocked=false;updateAuditControls();return;}
         if(s.error)throw Error(s.error);
         location.reload();return;
       }
       await delay(1000);
     }
-  }catch(e){auditStatus.textContent=e.message;auditButton.disabled=false;profileSelect.disabled=false;cancelButton.hidden=true;}
+  }catch(e){auditStatus.textContent=e.message;auditLocked=false;updateAuditControls();profileSelect.disabled=false;cancelButton.hidden=true;}
 }
 auditButton.addEventListener('click',async()=>{
-  auditButton.disabled=true;profileSelect.disabled=true;
+  const stack=auditTarget();if(!stack||auditLocked)return;
+  auditLocked=true;updateAuditControls();profileSelect.disabled=true;
   try{
-    await api('audit',null,{stack:document.getElementById('audit-stack').value.trim()});
+    await api('audit',null,{stack});
     await watchAudit();
-  }catch(e){auditStatus.textContent=e.message;auditButton.disabled=false;profileSelect.disabled=false;}
+  }catch(e){auditStatus.textContent=e.message;auditLocked=false;updateAuditControls();profileSelect.disabled=false;}
 });
 if(document.body.dataset.running==='true')watchAudit();
 for(const action of ['verify','investigate']){
@@ -464,6 +543,21 @@ class ReviewSession:
         self.last_accounts = {}
         self.account_env = dict(account_env or {})
         self.bindings = {}
+        self.folder_picker = None
+
+    def close_folder_picker(self):
+        if self.folder_picker is not None:
+            try:
+                self.folder_picker.close()
+            finally:
+                self.folder_picker = None
+
+    def available_stacks(self):
+        summaries = self.aws.call("cloudformation", "list-stacks").get("StackSummaries", [])
+        rows = [{"name": stack["StackName"], "stack": stack["StackId"], "status": stack["StackStatus"],
+                 "nested": bool(stack.get("ParentId"))}
+                for stack in summaries if stack["StackStatus"] != "DELETE_COMPLETE"]
+        return sorted(rows, key=lambda row: (row["name"].casefold(), row["stack"]))
 
     def source_identity(self):
         account = self.aws.call("sts", "get-caller-identity").get("Account")
@@ -520,6 +614,7 @@ class ReviewSession:
         if profile is not None and (not isinstance(profile, str) or profile not in profiles):
             raise ReviewError(error or "Profile is not in local AWS CLI configuration")
         if profile != self.aws.profile:
+            self.close_folder_picker()
             self.aws = self.cli.AWS(profile, self.aws.region)
             self.plans.clear()
             self.bindings.clear()
@@ -689,7 +784,29 @@ class ReviewSession:
             raise ReviewError("Audit is running; wait or cancel before starting another action")
         if action == "profile":
             return self.switch_profile(data.get("profile"))
+        if action == "list-audit-stacks":
+            return {"profile": self.aws.profile, "region": self.aws.region, "stacks": self.available_stacks()}
+        if action == "folder-picker-start":
+            if self.folder_picker is not None:
+                return {"running": True}
+            initial = data.get("initial", "")
+            if not isinstance(initial, str) or len(initial) > 4096:
+                raise ReviewError("Invalid initial directory")
+            self.folder_picker = FolderPicker(initial, language(data.get("lang")))
+            return {"running": True}
+        if action == "folder-picker-status":
+            if self.folder_picker is None:
+                raise ReviewError("No folder selector is open")
+            try:
+                result = self.folder_picker.poll()
+            except Exception:
+                self.close_folder_picker()
+                raise
+            if not result["running"]:
+                self.close_folder_picker()
+            return result
         if action == "source-config":
+            self.close_folder_picker()
             value, env = data.get("root"), data.get("environment")
             if not isinstance(value, str) or env not in source.ENV_CHOICES:
                 raise ReviewError("Invalid source configuration")
@@ -782,6 +899,7 @@ class ReviewSession:
             return linked
         if action == "audit":
             stack = self.validate_stack(data.get("stack"))
+            self.close_folder_picker()
             self.plans.clear()
             self.cancel_event = threading.Event()
             self.cancelled = self.finalizing = False
@@ -901,8 +1019,12 @@ class ReviewSession:
 <section class="card control-panel" id="audit-menu">
 <div class="panel-heading"><h2>Audit configuration</h2></div>
 <div class="panel-body">
-<div class="field-row"><label class="field"><span>Stack name, ARN or all</span><input id="audit-stack" value="all"></label>
-<div class="field-actions"><button type="button" class="btn-primary" id="run-audit">Run audit</button></div></div>
+<div class="field-row"><label class="field audit-search"><span>Search stacks</span><input type="search" id="audit-stack-search" placeholder="Search stacks…"></label>
+<label class="field audit-select"><span>Stack</span><select id="audit-stack"><option value="">Choose a stack</option><option value="__manual__">Enter name or ARN manually</option></select></label>
+<div class="field-actions"><button type="button" id="refresh-audit-stacks">Refresh stacks</button>
+<button type="button" class="btn-primary" id="run-audit">Run audit</button></div></div>
+<div class="field-row" id="audit-manual-row" hidden><label class="field"><span>Stack name or ARN</span><input id="audit-stack-manual" placeholder="Stack name or ARN"></label></div>
+<p class="muted" id="audit-stack-status" aria-live="polite"></p>
 <progress id="audit-bar" aria-label="Audit progress" hidden></progress>
 <p id="audit-status" class="audit-feedback" aria-live="polite"></p>
 </div></section>
@@ -935,6 +1057,7 @@ class ReviewSession:
         source_menu = (f'<section class="card control-panel" id="source-menu"><div class="panel-heading"><h2>{t("Local template sources")}</h2></div>'
                        f'<div class="panel-body"><div class="field-row"><label class="field"><span>{t("Template directory")}</span>'
                        f'<input id="source-root" value="{root_value}" placeholder="/path/to/infrastructure"></label>'
+                       f'<div class="field-actions"><button type="button" id="choose-source-folder"{disabled}>{t("Browse…")}</button></div>'
                        f'<label class="field"><span>{t("AWS account environment")}</span><select id="source-env">{env_options}</select></label>'
                        f'<div class="field-actions"><button type="button" id="save-source"{disabled}>{t("Link directory")}</button></div></div>'
                        f'<p class="muted">{t("The directory is read locally. Automatic matching uses the account environment and stack name; ambiguous matches require selection.")}</p>'
@@ -998,7 +1121,7 @@ def serve(aws, report, meta, directory, cli, templates_dir=None, template_env="a
                 or not hmac.compare_digest(self.headers.get("X-Review-Token", ""), session.token)):
                 self.reply(403, {"error": "Invalid local review session"})
                 return
-            if self.path not in ("/api/review", "/api/plan", "/api/apply", "/api/audit", "/api/status", "/api/verify", "/api/investigate", "/api/profile", "/api/cancel", "/api/pdf", "/api/source-config", "/api/source-stack", "/api/source-bind", "/api/source-catalog", "/api/source-file"):
+            if self.path not in ("/api/review", "/api/plan", "/api/apply", "/api/audit", "/api/status", "/api/verify", "/api/investigate", "/api/profile", "/api/cancel", "/api/pdf", "/api/source-config", "/api/source-stack", "/api/source-bind", "/api/source-catalog", "/api/source-file", "/api/list-audit-stacks", "/api/folder-picker-start", "/api/folder-picker-status"):
                 self.reply(404, {"error": "Not found"})
                 return
             try:
@@ -1040,3 +1163,5 @@ def serve(aws, report, meta, directory, cli, templates_dir=None, template_env="a
             if session.worker is not None:
                 session.worker.join(timeout=4)
             print("Review server stopped.", file=sys.stderr)
+        finally:
+            session.close_folder_picker()

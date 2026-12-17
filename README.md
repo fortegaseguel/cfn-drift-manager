@@ -2,7 +2,7 @@
 
 Personal, provider-native CLI for auditing CloudFormation drift, investigating SQS queue deletions, and selectively repairing missing dead-letter queues without redeploying the stack.
 
-**Status:** v0.6.1. Audit supports all resource types exposed by CloudFormation; remediation is intentionally limited to SQS DLQ recreation and tag-only discrepancies. Not a general-purpose auto-repair engine.
+**Status:** v0.6.2. Audit supports all resource types exposed by CloudFormation; remediation is intentionally limited to SQS DLQ recreation and tag-only discrepancies. Not a general-purpose auto-repair engine.
 
 ## Install
 
@@ -50,11 +50,14 @@ is preserved until a new audit or profile switch. Profile changes are blocked
 until cancellation completes. Repairs are deliberately not interrupted mid-write.
 
 The UI binds only to 127.0.0.1
-on a randomly selected port; run locally, do not expose or proxy it. No AWS
-requests are made until you choose an action. Ctrl+C stops the local server.
+on a randomly selected port; run locally, do not expose or proxy it. The audit
+selector reads the current profile's stack list when opened or refreshed;
+drift detection and repairs require explicit actions. Ctrl+C stops the local server.
 
-- **Audit:** enter a stack name, ARN, or `all`; see live stack progress and
-  save a timestamped HTML report locally.
+- **Audit:** search and select an existing stack from the current AWS profile
+  and region, or choose **All stacks**. The list refreshes on profile changes.
+  Deleted stacks are excluded. Manual stack name/ARN entry is available if
+  listing is unavailable. See live progress and save a timestamped HTML report locally.
 - **Plan & Repair:** click a status count, then a resource (one matching resource
   opens directly). The live review requests fresh drift and the original deployed
   template. It shows the resolved expected value, AWS actual value and original
@@ -82,7 +85,12 @@ single-use. The report is an audit snapshot; re-audit after any applied repair.
 
 ### Local source reconciliation (three-way comparison)
 
-Link a source repository with **Local template sources** in the console, or start with:
+Link a source repository with **Local template sources** in the console.
+Click **Browse…** to open the native folder selector on the host running the
+console, then **Link directory** to confirm. On Linux this uses Zenity or
+KDialog, with Python Tk as a fallback; macOS uses the system folder chooser
+and other desktops may use Python Tk. If running over SSH or without a
+graphical desktop, enter the absolute directory path manually. Or start with:
 
 ```bash
 cfn-drift ui --profile Production --region us-east-1 \

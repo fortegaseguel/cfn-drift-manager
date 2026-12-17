@@ -3,6 +3,18 @@ import re
 from html import escape, unescape
 
 ES = {
+    "Enter name or ARN manually": "Introducir nombre o ARN manualmente", "Refresh stacks": "Actualizar stacks",
+    "Nested": "Anidado", "{shown} of {total} stacks in this profile and region": "{shown} de {total} stacks en este perfil y región",
+    "Loading AWS stacks…": "Cargando stacks de AWS…",
+    "Could not list stacks. Enter a name or ARN manually.": "No se pudieron listar los stacks. Introduce el nombre o ARN manualmente.",
+    "Browse…": "Examinar…", "Select a folder in your desktop dialog…": "Selecciona una carpeta en el diálogo de tu escritorio…",
+    "Folder selected. Click Link directory to confirm.": "Carpeta seleccionada. Pulsa Vincular carpeta para confirmar.",
+    "Folder selection cancelled.": "Selección de carpeta cancelada.",
+    "No graphical desktop available; enter the directory path manually.": "No hay escritorio gráfico disponible; introduce la ruta manualmente.",
+    "No native folder selector available. Install zenity, kdialog or Python Tk, or enter the path manually.": "No hay selector de carpetas disponible. Instala zenity, kdialog o Python Tk, o introduce la ruta manualmente.",
+    "Native folder selector failed; enter the path manually or check your desktop session.": "Falló el selector nativo. Introduce la ruta manualmente o revisa tu sesión gráfica.",
+    "Folder selection timed out; try again or enter the path manually.": "Se agotó el tiempo de selección. Reintenta o introduce la ruta manualmente.",
+
     "Browse environment templates": "Explorar templates del ambiente",
     "AWS account": "Cuenta AWS",
     "Scan limit reached; inventory is incomplete.": "Se alcanzó el límite de búsqueda; el inventario está incompleto.",

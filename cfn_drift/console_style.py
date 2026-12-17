@@ -122,3 +122,11 @@ CONSOLE_CSS += """
 .console .source-catalog-detail select{max-width:100%;min-width:0}
 .console .source-catalog-detail pre{max-height:420px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 """
+
+CONSOLE_CSS += """
+.console .audit-search{flex:1 1 190px}
+.console .audit-select{flex:2 1 340px}
+.console #audit-stack{max-width:100%}
+.console #audit-manual-row{margin-top:12px}
+.console #audit-stack-status{margin-bottom:0}
+"""
