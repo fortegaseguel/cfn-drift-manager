@@ -164,6 +164,7 @@ def render_html(report, meta, live=False, lang="en"):
     lang = language(lang)
     t = lambda value: html_escape(tr(lang, value))
     c = inventory(report)
+    has_source = any("local_source" in entry for entry in report)
     out = [f'<!doctype html><html lang="{lang}"><head><meta charset="utf-8">',
            '<meta name="viewport" content="width=device-width,initial-scale=1">',
            f'<title>{t("CloudFormation drift audit")}</title><style>', CSS, '</style></head><body><main>',
@@ -202,7 +203,8 @@ def render_html(report, meta, live=False, lang="en"):
         out.append('<div class="card table-wrap">')
     out.append(static_markup(lang, '<table><thead><tr><th>Stack</th><th>Status</th>'
                '<th class="num">Resources</th><th class="num">In sync</th><th class="num">Drifted / Modified</th>'
-               '<th class="num">Deleted</th><th class="num">Other</th></tr></thead><tbody>'))
+               '<th class="num">Deleted</th><th class="num">Other</th>' +
+               ('<th>Local comparison</th>' if has_source else '') + '</tr></thead><tbody>'))
     for i,entry in enumerate(report):
         s=counts(entry.get("resources",[]))
         attrs = (f' data-stack-row data-stack-name="{html_escape(stack_name(entry["stack"]))}"'
@@ -210,8 +212,24 @@ def render_html(report, meta, live=False, lang="en"):
         out.append(f'<tr{attrs}><td><a href="#stack-{i}">{html_escape(stack_name(entry["stack"]))}</a></td><td>{badge(stack_status(entry))}</td>'
                    + f'<td class="num">{count_link(s["total"], f"stack-{i}")}</td>'
                    + ''.join(f'<td class="num">{count_link(s[k], group_target(i, k, entry.get("resources", [])))}</td>'
-                             for k, _ in GROUPS) + '</tr>')
-    out.append('</tbody></table></div>' + ('</div>' if live else '') + f'<h2>{t("Findings by status")}</h2>')
+                             for k, _ in GROUPS)
+                   + (f'<td><a href="#source-{i}">{t("Local changes")}: {entry["local_source"]["changed_resources"]} · {t("Template section changes")}: {len(entry["local_source"]["section_paths"])}</a></td>'
+                      if entry.get("local_source", {}).get("status") == "matched" else
+                      f'<td><a href="#source-{i}">{t(entry.get("local_source", {}).get("status", "not_configured"))}</a></td>'
+                      if has_source else "") + '</tr>')
+    out.append('</tbody></table></div>' + ('</div>' if live else ''))
+    local_summary = meta.get("local_source")
+    if local_summary:
+        out.append(f'<section class="card"><h3>{t("Local template reconciliation")}</h3>'
+                   f'<p>{t(local_summary["status"])} · {local_summary.get("template_count", 0)} {t("Templates scanned")}</p>')
+        for key, label in (("unmatched_templates", "Local templates without a stack-name match"),
+                           ("unresolved_templates", "Other or unresolved local candidates")):
+            if key in local_summary:
+                out.append(f'<details><summary>{t(label)} ({len(local_summary[key])})</summary><ul>'
+                           + "".join(f'<li><code>{html_escape(path)}</code></li>' for path in local_summary[key])
+                           + '</ul></details>')
+        out.append('</section>')
+    out.append(f'<h2>{t("Findings by status")}</h2>')
     if live:
         out.append(render_findings(report, lang))
     else:
@@ -231,6 +249,27 @@ def render_html(report, meta, live=False, lang="en"):
             out.append(f'<p class="muted"><code>{html_escape(entry["stack"])}</code></p>')
         if entry.get("error"):
             out.append(f'<p class="error">{t("Audit error")}: {html_escape(entry["error"])}</p>')
+        local = entry.get("local_source")
+        if local:
+            out.append(f'<details id="source-{i}" class="group source-snapshot"><summary>{t("Local template reconciliation")} · {t(local["status"])}</summary>')
+            if local.get("path"):
+                out.append(f'<p><code>{html_escape(local["path"])}</code></p>')
+            if local.get("match_reason") == "resource_identity":
+                out.append(f'<p>{t("Matched by unique resource identity")}</p>')
+            if local["status"] == "matched":
+                indexes = {r["logical_id"]: j for j, r in enumerate(entry.get("resources", []))}
+                out.append(f'<div class="table-wrap"><table><thead><tr><th>{t("Logical ID")}</th><th>{t("Local comparison")}</th><th>{t("AWS drift status")}</th><th>{t("Changed template paths")}</th></tr></thead><tbody>')
+                for row in local.get("resources", []):
+                    logical = html_escape(row["logical_id"])
+                    j = indexes.get(row["logical_id"])
+                    label = f'<a href="#resource-{i}-{j}">{logical}</a>' if j is not None else logical
+                    out.append(f'<tr><td>{label}</td><td>{t(row["status"])}</td><td>{html_escape(row["aws_status"])}</td><td>{html_escape("; ".join(row["paths"])) or "—"}</td></tr>')
+                out.append('</tbody></table></div>')
+                if local.get("section_paths"):
+                    out.append(f'<p>{t("Template section changes")}: {html_escape("; ".join(local["section_paths"]))}</p>')
+            elif local.get("candidates"):
+                out.append('<ul>' + "".join(f'<li>{html_escape(path)}</li>' for path in local["candidates"]) + '</ul>')
+            out.append('</details>')
         if live:
             out.append(f'<button type="button" class="source-stack" data-source-stack="{i}">{t("Compare local and deployed templates")}</button>'
                        '<div class="review-panel" aria-live="polite"></div>')
@@ -299,6 +338,14 @@ def render_markdown(report, meta):
             out += [f"Stack ID: {md(entry['stack'])}",""]
         if entry.get("error"):
             out += [f"**Audit error:** {md(entry['error'])}",""]
+        local = entry.get("local_source")
+        if local:
+            out += [f"Local comparison: {md(local['status'])} — {md(local.get('path',''))}", ""]
+            if local["status"] == "matched":
+                out += ["| Logical ID | Local comparison | AWS drift status | Changed template paths |", "|---|---|---|---|"]
+                for row in local["resources"]:
+                    out.append(f"| {md(row['logical_id'])} | {md(row['status'])} | {md(row['aws_status'])} | {md('; '.join(row['paths']))} |")
+                out += ["", "Template section changes: " + md("; ".join(local["section_paths"])), ""]
         out += ["| Logical resource ID | Physical resource ID | Resource type | Drift status | Reported differences |",
                 "|---|---|---|---|---|"]
         for r in entry.get("resources",[]):
@@ -306,6 +353,10 @@ def render_markdown(report, meta):
             out.append(f"| {md(r['logical_id'])} | {md(r.get('physical_id') or '—')} | {md(r['type'])} | {md(r['status'])} | {diff} |")
         if not entry.get("resources"):
             out.append("| No resources inventoried | — | — | — | — |")
+    if meta.get("local_source"):
+        for key,label in (("unmatched_templates","Local templates without a stack-name match"),("unresolved_templates","Other or unresolved local candidates")):
+            if key in meta["local_source"]:
+                out += ["",f"## {label}",""] + ["- " + md(path) for path in meta["local_source"][key]]
     out += ["","Generated locally by CFN Drift Manager. Read-only audit report.",""]
     return "\n".join(out)
 

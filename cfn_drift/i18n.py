@@ -3,6 +3,29 @@ import re
 from html import escape, unescape
 
 ES = {
+    "Matched by unique resource identity": "Coincidencia por identidad única de recursos",
+
+    "Indexing local templates": "Indexando templates locales",
+    "Comparing local templates": "Comparando templates locales",
+    "Local comparison": "Comparación local",
+    "Local template reconciliation": "Conciliación de templates locales",
+    "Templates scanned": "templates revisados",
+    "Template section changes": "Cambios de secciones del template",
+    "AWS drift status": "Estado de drift AWS",
+    "Changed template paths": "Rutas modificadas del template",
+    "Local templates without a stack-name match": "Templates locales sin coincidencia de nombre con un stack",
+    "Other or unresolved local candidates": "Otros candidatos locales o coincidencias no resueltas",
+    "listed": "Inventario completado", "AWS_ONLY": "Solo inventario AWS",
+    "Show only differences and unverified resources": "Mostrar solo diferencias y recursos no verificados",
+
+    "Connecting to AWS…": "Conectando con AWS…",
+    "Unknown environment": "Ambiente no identificado",
+    "Environment inherited from the active AWS profile": "Ambiente heredado del perfil AWS activo",
+    "AWS account not connected": "Cuenta AWS sin conexión",
+    "Select a working AWS profile in the top bar.": "Selecciona un perfil AWS válido en la barra superior.",
+    "Could not connect to the active AWS profile.": "No se pudo conectar con el perfil AWS activo.",
+    "Environment could not be inferred from the active profile. Configure an account mapping at startup.": "No se pudo inferir el ambiente del perfil activo. Configura la asociación de cuenta al iniciar la herramienta.",
+
     "Enter name or ARN manually": "Introducir nombre o ARN manualmente", "Refresh stacks": "Actualizar stacks",
     "Nested": "Anidado", "{shown} of {total} stacks in this profile and region": "{shown} de {total} stacks en este perfil y región",
     "Loading AWS stacks…": "Cargando stacks de AWS…",

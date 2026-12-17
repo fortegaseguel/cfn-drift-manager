@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cfn-drift-manager"
-version = "0.6.2"
+version = "0.6.3"
 description = "CloudFormation drift auditing and selective recovery"
 requires-python = ">=3.10"
 dependencies = ["PyYAML>=6,<7", "reportlab>=4,<5"]

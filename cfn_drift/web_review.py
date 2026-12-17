@@ -52,6 +52,7 @@ function sourceDiff(panel,changes){
 function sourceStatus(panel, data){
   panel.append(el('p',t('Local source')+': '+t(data.status)+(data.path?' · '+data.path:'')+
     (data.account?' · '+data.account+' / '+t(data.environment):'')));
+  if(data.match_reason==='resource_identity')panel.append(el('p',t('Matched by unique resource identity'),'muted'));
   if(data.error)panel.append(el('p',data.error,'error'));
 }
 function threeWay(panel,data){
@@ -80,29 +81,32 @@ async function stackSource(button, path=null){
   try{
     const data=await api(path===null?'source-stack':'source-bind',key,path===null?{}:{path});
     panel.replaceChildren();sourceStatus(panel,data);
-    const controls=el('div',undefined,'field-row');
-    const select=el('select'),manual=el('input');
-    select.setAttribute('aria-label',t('Matching templates'));manual.placeholder=t('Relative template path');
-    if(data.candidates.length){
-      for(const candidate of data.candidates){
-        const o=el('option',candidate);o.value=candidate;o.selected=candidate===data.path;select.append(o);
+    if(data.status!=='matched'){
+      const controls=el('div',undefined,'field-row');
+      const select=el('select'),manual=el('input');
+      select.setAttribute('aria-label',t('Matching templates'));manual.placeholder=t('Relative template path');
+      if(data.candidates.length){
+        for(const candidate of data.candidates){
+          const o=el('option',candidate);o.value=candidate;select.append(o);
+        }
+        controls.append(select,actionButton(t('Bind selected template'),()=>stackSource(button,select.value)));
       }
-      controls.append(select,actionButton(t('Bind selected template'),()=>stackSource(button,select.value)));
+      if(!['not_configured','environment_required'].includes(data.status)){
+        controls.append(manual,actionButton(t('Bind path'),()=>{if(manual.value.trim())stackSource(button,manual.value.trim());}));
+      }
+      panel.append(controls);return;
     }
-    controls.append(manual,actionButton(t('Bind path'),()=>{if(manual.value.trim())stackSource(button,manual.value.trim());}));
-    panel.append(controls);
-    if(data.status!=='matched')return;
-    const summary=el('p',data.inventory.length+' '+t('Resources')+' · '+data.inventory.filter(r=>r.status!=='MATCH').length+' '+t('Local changes'));
+    const summary=el('p',data.inventory.length+' '+t('Resources')+' · '+data.inventory.filter(r=>!['MATCH','AWS_ONLY'].includes(r.status)).length+' '+t('Local changes'));
     panel.append(summary);
     const search=el('input');search.placeholder=t('Search logical ID or status');
     const changed=el('input');changed.type='checkbox';changed.checked=true;
-    const label=el('label',t('Show only source differences'));label.prepend(changed);
+    const label=el('label',t('Show only differences and unverified resources'));label.prepend(changed);
     panel.append(search,label);
     const rows=el('div');panel.append(rows);
     function paint(){
       rows.replaceChildren();
       for(const row of data.inventory){
-        if(changed.checked&&row.status==='MATCH')continue;
+        if(changed.checked&&row.status==='MATCH'&&row.aws_status==='IN_SYNC')continue;
         if(![row.logical_id,row.status,row.aws_status].join(' ').toLowerCase().includes(search.value.toLowerCase()))continue;
         const item=el('details');item.append(el('summary',row.logical_id+' · '+t(row.status)+' · AWS '+row.aws_status));
         if(row.resource_key){
@@ -185,7 +189,6 @@ async function prepare(direction,key,panel){
 document.querySelectorAll('button.review').forEach(b=>b.addEventListener('click',()=>review(b)));
 document.querySelectorAll('button.source-stack').forEach(b=>b.addEventListener('click',()=>stackSource(b)));
 const sourceConfig=document.getElementById('save-source');
-document.getElementById('source-env').addEventListener('change',event=>{event.target.dataset.changed='true';});
 const browseSource=document.getElementById('browse-source');
 const catalogPanel=document.getElementById('source-catalog');
 async function browseTemplates(){
@@ -193,9 +196,9 @@ async function browseTemplates(){
   try{
     const data=await api('source-catalog',null);
     catalogPanel.replaceChildren();
-    catalogPanel.append(el('p',t('AWS account')+': '+data.account+' · '+t(data.environment)+' · '+data.root));
+    catalogPanel.append(el('p',t('AWS account')+': '+data.account+' · '+(data.environment==='auto'?t('Unknown environment'):t(data.environment))+' · '+data.root));
     if(data.status==='environment_required'){
-      catalogPanel.append(el('p',t('Choose the AWS account environment first'),'error'));return;
+      catalogPanel.append(el('p',t('Environment could not be inferred from the active profile. Configure an account mapping at startup.'),'error'));return;
     }
     if(data.status==='scan_limit')catalogPanel.append(el('p',t('Scan limit reached; inventory is incomplete.'),'error'));
     if(data.stack_list_error)catalogPanel.append(el('p',t('AWS stack listing unavailable')+': '+data.stack_list_error,'error'));
@@ -276,7 +279,7 @@ sourceConfig.addEventListener('click',async()=>{
   sourceConfig.disabled=true;
   const status=document.getElementById('source-status');
   try{
-    await api('source-config',null,{root:document.getElementById('source-root').value,environment:document.getElementById('source-env').value,reset_environment:document.getElementById('source-env').dataset.changed==='true'});
+    await api('source-config',null,{root:document.getElementById('source-root').value});
     location.reload();
   }catch(e){status.textContent=e.message;sourceConfig.disabled=false;}
 });
@@ -326,7 +329,6 @@ tabLinks.forEach(link=>link.addEventListener('click',()=>selectTab(link.dataset.
 window.addEventListener('popstate',()=>{selectTab(tabFromHash());openTarget();});
 const hash=location.hash;
 selectTab(tabFromHash());
-if(!browseSource.disabled&&!document.getElementById('source-menu').hidden)browseTemplates();
 const menuToggle=document.getElementById('toggle-sidebar');
 menuToggle.addEventListener('click',()=>{
   const hidden=document.body.classList.toggle('sidebar-collapsed');
@@ -402,7 +404,19 @@ const cancelButton=document.getElementById('cancel-audit');
 const auditSelect=document.getElementById('audit-stack'), auditSearch=document.getElementById('audit-stack-search');
 const auditManual=document.getElementById('audit-stack-manual'), auditManualRow=document.getElementById('audit-manual-row');
 const auditRefresh=document.getElementById('refresh-audit-stacks'), auditStackStatus=document.getElementById('audit-stack-status');
-let availableStacks=[], stacksLoaded=false, stacksLoading=false, auditLocked=document.body.dataset.running==='true';
+let availableStacks=[], stacksLoaded=false, stacksLoading=false, accountConnected=false, auditLocked=document.body.dataset.running==='true';
+function showAccountContext(data){
+  const context=document.getElementById('active-account');
+  const sourceContext=document.getElementById('source-context');
+  if(data.account){
+    const env=data.environment==='auto'?t('Unknown environment'):t(data.environment);
+    context.textContent=t('AWS account')+': '+data.account+' · '+env;
+    sourceContext.textContent=t('Environment inherited from the active AWS profile')+': '+env;
+  }else{
+    context.textContent=t('AWS account not connected');
+    sourceContext.textContent=t('Select a working AWS profile in the top bar.');
+  }
+}
 function auditTarget(){
   return auditSelect.value==='__manual__'?auditManual.value.trim():auditSelect.value;
 }
@@ -412,7 +426,7 @@ function updateAuditControls(){
   auditManual.disabled=auditLocked;
   auditSearch.disabled=auditLocked||stacksLoading;
   auditRefresh.disabled=auditLocked||stacksLoading;
-  auditButton.disabled=auditLocked||!auditTarget()||(stacksLoading&&auditSelect.value!=='__manual__');
+  auditButton.disabled=auditLocked||!accountConnected||!auditTarget()||(stacksLoading&&auditSelect.value!=='__manual__');
 }
 function paintAuditStacks(){
   const prior=auditSelect.value, q=auditSearch.value.trim().toLowerCase();
@@ -437,10 +451,14 @@ async function loadAuditStacks(){
   auditStackStatus.textContent=t('Loading AWS stacks…');
   try{
     const data=await api('list-audit-stacks',null);
-    availableStacks=data.stacks;stacksLoaded=true;
+    accountConnected=Boolean(data.account);showAccountContext(data);
+    availableStacks=data.stacks;stacksLoaded=!data.stack_list_error;
     paintAuditStacks();
+    if(data.stack_list_error)auditStackStatus.textContent=t('Could not list stacks. Enter a name or ARN manually.')+' '+data.stack_list_error;
+    if(accountConnected&&!browseSource.disabled&&!catalogPanel.hasChildNodes()&&!document.getElementById('source-menu').hidden)browseTemplates();
   }catch(e){
-    auditStackStatus.textContent=t('Could not list stacks. Enter a name or ARN manually.')+' '+e.message;
+    accountConnected=false;showAccountContext({});
+    auditStackStatus.textContent=t('Could not connect to the active AWS profile.')+' '+e.message;
   }finally{stacksLoading=false;updateAuditControls();}
 }
 function chooseAuditStack(stack){
@@ -486,7 +504,7 @@ async function watchAudit(){
       cancelButton.disabled=Boolean(s.cancelling||s.finalizing);
       if(!s.running){
         cancelButton.hidden=true;
-        if(s.cancelled){auditStatus.textContent=s.phase&&s.running?s.message.replace(s.phase,t(s.phase)):t(s.message);profileSelect.disabled=false;auditLocked=false;updateAuditControls();return;}
+        if(s.cancelled){auditStatus.textContent=s.phase&&s.running?s.message.replace(s.phase,t(s.phase)):t(s.message);profileSelect.disabled=false;auditLocked=false;updateAuditControls();if(!accountConnected)loadAuditStacks();return;}
         if(s.error)throw Error(s.error);
         location.reload();return;
       }
@@ -540,7 +558,6 @@ class ReviewSession:
         self.source_root = source.root_path(templates_dir) if templates_dir else None
         self.default_env = template_env
         self.initial_profile = aws.profile
-        self.last_accounts = {}
         self.account_env = dict(account_env or {})
         self.bindings = {}
         self.folder_picker = None
@@ -559,14 +576,14 @@ class ReviewSession:
                 for stack in summaries if stack["StackStatus"] != "DELETE_COMPLETE"]
         return sorted(rows, key=lambda row: (row["name"].casefold(), row["stack"]))
 
-    def source_identity(self):
-        account = self.aws.call("sts", "get-caller-identity").get("Account")
+    def source_identity(self, aws=None):
+        aws = aws if aws is not None else self.aws
+        account = aws.call("sts", "get-caller-identity").get("Account")
         if not isinstance(account, str) or not re.fullmatch(r"\d{12}", account):
             raise ReviewError("AWS account could not be identified")
-        self.last_accounts[self.aws.profile] = account
-        env = self.account_env.get(account, self.default_env if self.aws.profile == self.initial_profile else "auto")
+        env = self.account_env.get(account, self.default_env if aws.profile == self.initial_profile else "auto")
         if env == "auto":
-            env = source.infer_environment(self.aws.profile)
+            env = source.infer_environment(aws.profile)
         return account, env
 
     def source_for(self, stack):
@@ -577,6 +594,9 @@ class ReviewSession:
             raise ReviewError("Stack ARN does not match the current AWS account")
         result = source.discover(self.source_root, stack, env, self.cli.TemplateLoader,
                                  self.bindings.get((account, stack)))
+        if result["status"] == "ambiguous":
+            deployed = load_original(self.aws, stack, self.cli.TemplateLoader)
+            result = source.resolve_ambiguous(self.source_root, stack, env, self.cli.TemplateLoader, result, deployed)
         return {**result, "account": account, "environment": env}
 
     def source_context(self, stack):
@@ -631,6 +651,55 @@ class ReviewSession:
             raise ReviewError("Enter a valid stack name or ARN")
         return stack
 
+    def compare_audit_sources(self, report, audit_aws, progress, all_stacks=False):
+        """Automatically resolve local templates and reconcile every audited stack."""
+        if not self.source_root:
+            return None
+        progress.stage("Indexing local templates")
+        audit_aws.check_cancelled()
+        try:
+            account, env = self.source_identity(audit_aws)
+            listing = source.catalog(self.source_root, env, self.cli.TemplateLoader,
+                                     check_cancelled=audit_aws.check_cancelled)
+        except (ReviewError, OSError, self.cli.Failure, ValueError, TypeError) as exc:
+            for entry in report:
+                entry["local_source"] = {"status": "error"}
+            return {"status": "error", "error": "Local template inventory unavailable"}
+        linked_paths = set()
+        candidate_paths = set()
+        for entry in report:
+            stack = entry["stack"]
+            audit_aws.check_cancelled()
+            progress.stage("Comparing local templates", stack)
+            try:
+                if stack.startswith("arn:") and stack.split(":")[4] != account:
+                    raise ReviewError("Stack ARN does not match the current AWS account")
+                linked = source.match_catalog(self.source_root, stack, env, self.cli.TemplateLoader,
+                                              listing, self.bindings.get((account, stack)))
+                deployed = None
+                if linked["status"] == "ambiguous":
+                    deployed = load_original(audit_aws, stack, self.cli.TemplateLoader)
+                    linked = source.resolve_ambiguous(self.source_root, stack, env, self.cli.TemplateLoader, linked, deployed)
+                local = linked.pop("template", None)
+                candidate_paths.update(linked.get("candidates", []))
+                if local is not None:
+                    linked_paths.add(linked["path"])
+                    if deployed is None:
+                        deployed = load_original(audit_aws, stack, self.cli.TemplateLoader)
+                    linked.update(source.reconciliation_snapshot(deployed, local, entry.get("resources", [])))
+                entry["local_source"] = {**linked, "account": account, "environment": env}
+            except self.cli.AuditCancelled:
+                raise
+            except Exception:
+                entry["local_source"] = {"status": "error", "account": account, "environment": env}
+        result = {"status": listing["status"], "account": account, "environment": env,
+                  "template_count": len(listing["templates"]), "unreadable": listing.get("unreadable",0)}
+        if all_stacks and listing["status"] == "listed":
+            result["unmatched_templates"] = [row["path"] for row in listing["templates"]
+                                              if row["path"] not in candidate_paths]
+            result["unresolved_templates"] = sorted(candidate_paths - linked_paths)
+        return result
+
     def audit_job(self, stack):
         self.progress = AuditProgress(io.StringIO(), False)
         try:
@@ -649,11 +718,14 @@ class ReviewSession:
             for target in targets:
                 audit_aws.check_cancelled()
                 report.extend(self.cli.audit(audit_aws, target, visited, progress))
+            local_summary = self.compare_audit_sources(report, audit_aws, progress, stack == "all")
             with self.job_lock:
                 audit_aws.check_cancelled()
                 self.finalizing = True
             progress.stage("Writing report")
             meta = metadata(self.aws.profile, self.aws.region, stack if stack != "all" else "All non-deleted stacks in selected region")
+            if local_summary is not None:
+                meta["local_source"] = local_summary
             path = Path(self.directory) / report_path("").name
             saved = write_report(path, report, meta)
             self.report, self.meta, self.last_report = report, meta, str(saved)
@@ -785,7 +857,13 @@ class ReviewSession:
         if action == "profile":
             return self.switch_profile(data.get("profile"))
         if action == "list-audit-stacks":
-            return {"profile": self.aws.profile, "region": self.aws.region, "stacks": self.available_stacks()}
+            account, env = self.source_identity()
+            result = {"profile": self.aws.profile, "region": self.aws.region, "account": account, "environment": env}
+            try:
+                result["stacks"] = self.available_stacks()
+            except (OSError, self.cli.Failure, KeyError, TypeError) as exc:
+                result.update(stacks=[], stack_list_error=str(exc))
+            return result
         if action == "folder-picker-start":
             if self.folder_picker is not None:
                 return {"running": True}
@@ -807,16 +885,12 @@ class ReviewSession:
             return result
         if action == "source-config":
             self.close_folder_picker()
-            value, env = data.get("root"), data.get("environment")
-            if not isinstance(value, str) or env not in source.ENV_CHOICES:
+            value = data.get("root")
+            if not isinstance(value, str):
                 raise ReviewError("Invalid source configuration")
             new_root = source.root_path(value) if value.strip() else None
             if new_root:
-                account, _ = self.source_identity()
-                if env != "auto":
-                    self.account_env[account] = env
-                elif self.last_accounts.get(self.aws.profile) == account and data.get("reset_environment") is True:
-                    self.account_env[account] = "auto"
+                self.source_identity()
             self.source_root = new_root
             self.bindings.clear()
             self.plans.clear()
@@ -829,7 +903,7 @@ class ReviewSession:
             context = {"account": account, "environment": env, "root": str(self.source_root)}
             if action == "source-file":
                 if env == "auto":
-                    raise ReviewError("Choose the AWS account environment first")
+                    raise ReviewError("Environment could not be inferred from the active profile. Configure an account mapping at startup.")
                 path = source.checked_file(self.source_root, data.get("path"))
                 relative = path.relative_to(self.source_root)
                 if source.env_score(relative, env) is None:
@@ -879,7 +953,7 @@ class ReviewSession:
                     raise ReviewError("Select a relative template path")
                 source.discover(self.source_root, stack, env, self.cli.TemplateLoader, selected=relative)
                 if env == "auto":
-                    raise ReviewError("Choose the AWS account environment first")
+                    raise ReviewError("Environment could not be inferred from the active profile. Configure an account mapping at startup.")
                 self.bindings[(account, stack)] = relative
                 self.plans.clear()
             linked = self.source_context(stack)
@@ -890,6 +964,11 @@ class ReviewSession:
                 linked["inventory"] = [{**row, "aws_status": statuses.get(row["logical_id"], "NOT_AUDITED")}
                                        for row in source.inventory(deployed, local)]
                 existing = {r["logical_id"]: i for i, r in enumerate(entry.get("resources", []))}
+                present = {row["logical_id"] for row in linked["inventory"]}
+                linked["inventory"].extend({"logical_id": logical, "status": "AWS_ONLY",
+                                            "aws_status": status, "differences": []}
+                                           for logical, status in statuses.items() if logical not in present)
+                linked["inventory"].sort(key=lambda row: row["logical_id"])
                 for row in linked["inventory"]:
                     if row["logical_id"] in existing:
                         row["resource_key"] = f'{data["key"]}:{existing[row["logical_id"]]}'
@@ -993,6 +1072,7 @@ class ReviewSession:
         selector = (f'<div class="profile-switch"><label for="aws-profile">{t("AWS profile")}</label>'
                     f'<select id="aws-profile"{disabled}>{"".join(options)}</select>'
                     f'<span class="muted region-pill">{t("Region")}: {html_escape(self.aws.region)}</span>'
+                    f'<span id="active-account" class="muted" aria-live="polite">{t("Connecting to AWS…") if not self.running else ""}</span>'
                     f'<span id="profile-status" class="muted" aria-live="polite">{html_escape(error or "")}</span>'
                     f'<label for="ui-language">{t("Language")}</label><select id="ui-language" aria-label="{t("Language")}">'
                     f'<option value="en"{" selected" if lang=="en" else ""}>English</option><option value="es"{" selected" if lang=="es" else ""}>Español</option></select>'
@@ -1049,19 +1129,15 @@ class ReviewSession:
 <pre id="investigate-result" class="result"></pre></div></section>
 """
         sidebar, menu = static_markup(lang, sidebar), static_markup(lang, menu)
-        current_env = self.account_env.get(self.last_accounts.get(self.aws.profile),
-                                           self.default_env if self.aws.profile == self.initial_profile else "auto")
-        env_options = "".join(f'<option value="{env}"{" selected" if env == current_env else ""}>{t(env)}</option>'
-                              for env in source.ENV_CHOICES)
         root_value = html_escape(str(self.source_root)) if self.source_root else ""
         source_menu = (f'<section class="card control-panel" id="source-menu"><div class="panel-heading"><h2>{t("Local template sources")}</h2></div>'
                        f'<div class="panel-body"><div class="field-row"><label class="field"><span>{t("Template directory")}</span>'
                        f'<input id="source-root" value="{root_value}" placeholder="/path/to/infrastructure"></label>'
                        f'<div class="field-actions"><button type="button" id="choose-source-folder"{disabled}>{t("Browse…")}</button></div>'
-                       f'<label class="field"><span>{t("AWS account environment")}</span><select id="source-env">{env_options}</select></label>'
                        f'<div class="field-actions"><button type="button" id="save-source"{disabled}>{t("Link directory")}</button></div></div>'
                        f'<p class="muted">{t("The directory is read locally. Automatic matching uses the account environment and stack name; ambiguous matches require selection.")}</p>'
-                       f'<p id="source-status" aria-live="polite">{html_escape(self.last_accounts.get(self.aws.profile, ""))}</p>'
+                       f'<p class="muted" id="source-context">{t("Environment inherited from the active AWS profile")}</p>'
+                       '<p id="source-status" aria-live="polite"></p>'
                        f'<button type="button" id="browse-source"{" disabled" if self.running or not self.source_root else ""}>{t("Browse environment templates")}</button>'
                        '<div id="source-catalog" aria-live="polite"></div></div></section>')
         menu += source_menu

@@ -214,3 +214,132 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(result["status"], "environment_required")
         self.assertEqual(result["templates"], [])
         s.aws.call.assert_called_once_with("sts", "get-caller-identity")
+
+    def test_active_profile_controls_link_and_inventory_without_stack(self):
+        s = self.session()
+        s.aws.list_profiles.return_value = ["Production", "Dev"]
+        s.report = []
+        self.write("project/staging/new.yml")
+        self.write("project/production/new.yml")
+        old_revision = s.revision
+        dev = Mock(profile="Dev", region="us-east-1")
+        dev.call.side_effect = lambda service, operation, *args: (
+            {"Account":"987654321098"} if service == "sts" else {"StackSummaries":[]})
+        dev.list_profiles.return_value = ["Production", "Dev"]
+        with patch.object(cli, "AWS", return_value=dev):
+            s.dispatch("profile", {"revision":old_revision, "profile":"Dev"})
+        self.assertEqual(s.source_root, self.root)
+        ctx = s.dispatch("list-audit-stacks", {"revision":s.revision})
+        self.assertEqual((ctx["account"],ctx["environment"]), ("987654321098","development"))
+        self.assertEqual(ctx["stacks"], [])
+        self.assertNotIn('id="source-env"', s.page())
+        self.assertIn('id="active-account"', s.page())
+        # Old UI payload cannot override the selected profile's environment.
+        s.dispatch("source-config", {"revision":s.revision,"root":str(self.root),"environment":"production"})
+        self.assertEqual(s.account_env, {})
+        catalog = s.dispatch("source-catalog", {"revision":s.revision})
+        self.assertEqual([r["path"] for r in catalog["templates"]], ["project/staging/new.yml"])
+
+    def test_connected_account_can_use_manual_stack_when_list_denied(self):
+        s = self.session()
+        s.aws.call.side_effect = [{"Account":"123456789012"}, cli.Failure("AccessDenied")]
+        data = s.dispatch("list-audit-stacks", {"revision":s.revision})
+        self.assertEqual(data["account"], "123456789012")
+        self.assertEqual(data["stack_list_error"], "AccessDenied")
+        self.assertEqual(data["stacks"], [])
+
+    def test_batch_audit_automatically_reconciles_all_stacks_once(self):
+        import io
+        from cfn_drift.progress import AuditProgress
+        from cfn_drift.reporting import render_html, render_markdown
+        from cfn_drift.pdf_report import render_pdf
+        s = self.session()
+        local = copy.deepcopy(TEMPLATE)
+        local["Resources"]["Queue"]["Properties"]["VisibilityTimeout"] = 90
+        local["Resources"]["LocalOnly"] = {"Type":"AWS::SQS::Queue","Properties":{"PrivateValue":"LOCAL_SECRET_DO_NOT_EXPORT"}}
+        self.write("project/production/pending.yml", local)
+        self.write("project/production/unassociated.yml")
+        self.write("project/staging/other.yml")
+        report = [{"stack":"demo","resources":[{"logical_id":"Queue","status":"MODIFIED","type":"AWS::SQS::Queue"}]},
+                  {"stack":"pending","resources":[{"logical_id":"Queue","status":"IN_SYNC","type":"AWS::SQS::Queue"},
+                                                 {"logical_id":"Generated","status":"NOT_CHECKED","type":"AWS::SQS::Queue"}]},
+                  {"stack":"no-local","resources":[]}]
+        aws = Mock(profile="Production",region="us-east-1")
+        aws.call.return_value = {"Account":"123456789012"}
+        progress = AuditProgress(io.StringIO(),False)
+        with patch.object(source,"catalog",wraps=source.catalog) as scan, \
+                patch("cfn_drift.web_review.load_original",return_value=TEMPLATE) as load:
+            summary = s.compare_audit_sources(report,aws,progress,all_stacks=True)
+            scan.assert_called_once()
+            self.assertEqual(load.call_count,2)
+        self.assertEqual(summary["unmatched_templates"],["project/production/unassociated.yml"])
+        self.assertEqual(report[0]["local_source"]["resources"][0]["aws_status"],"MODIFIED")
+        self.assertEqual(report[1]["local_source"]["changed_resources"],2)
+        rows = {row["logical_id"]:row for row in report[1]["local_source"]["resources"]}
+        self.assertEqual(rows["Queue"]["status"],"CHANGED")
+        self.assertEqual(rows["Queue"]["aws_status"],"IN_SYNC")
+        self.assertEqual(rows["LocalOnly"]["status"],"LOCAL_ONLY")
+        self.assertEqual(rows["Generated"]["status"],"AWS_ONLY")
+        self.assertEqual(report[2]["local_source"]["status"],"not_found")
+        meta = metadata("Production","us-east-1","all")
+        meta["local_source"] = summary
+        html = render_html(report,meta,live=True)
+        markdown = render_markdown(report,meta)
+        for content in (html, markdown.replace("\\.", ".")):
+            self.assertIn("project/production/pending.yml",content)
+            self.assertIn("project/production/unassociated.yml",content)
+            self.assertNotIn("LOCAL_SECRET_DO_NOT_EXPORT",content)
+        self.assertIn('href="#source-1"',html)
+        self.assertTrue(render_pdf(report,meta).startswith(b"%PDF"))
+
+    def test_single_stack_audit_matches_local_without_binding(self):
+        import io
+        from cfn_drift.progress import AuditProgress
+        s = self.session()
+        self.write("another/production/unassociated.yml")
+        s.aws.check_cancelled.return_value = None
+        report = copy.deepcopy(s.report)
+        with patch("cfn_drift.web_review.load_original",return_value=TEMPLATE):
+            result = s.compare_audit_sources(report,s.aws,AuditProgress(io.StringIO(),False))
+        self.assertEqual(report[0]["local_source"]["path"],"prod/demo.yml")
+        self.assertNotIn("unmatched_templates",result)
+        self.assertEqual(s.bindings,{})
+
+    def test_batch_does_not_guess_between_identical_names(self):
+        import io
+        from cfn_drift.progress import AuditProgress
+        s = self.session()
+        self.write("second/production/demo.yml")
+        with patch("cfn_drift.web_review.load_original",return_value=TEMPLATE) as load:
+            summary = s.compare_audit_sources(s.report,s.aws,AuditProgress(io.StringIO(),False),True)
+            load.assert_called_once()
+        self.assertEqual(s.report[0]["local_source"]["status"],"ambiguous")
+        self.assertEqual(set(summary["unresolved_templates"]),{"prod/demo.yml","second/production/demo.yml"})
+
+    def test_audit_job_saves_integrated_comparison(self):
+        s = self.session()
+        aws = Mock(profile="Production", region="us-east-1")
+        aws.call.return_value = {"Account":"123456789012"}
+        with patch.object(cli,"AWS",return_value=aws), patch.object(cli,"audit",return_value=copy.deepcopy(s.report)), \
+                patch("cfn_drift.web_review.load_original",return_value=TEMPLATE):
+            s.audit_job("demo")
+        self.assertIsNone(s.audit_error)
+        self.assertEqual(s.report[0]["local_source"]["status"],"matched")
+        self.assertIn("prod/demo.yml",Path(s.last_report).read_text())
+
+    def test_duplicate_names_can_match_by_unique_logical_ids_and_types(self):
+        import io
+        from cfn_drift.progress import AuditProgress
+        s = self.session()
+        self.write("second/production/demo.yml", {"Resources":{"Unrelated":{"Type":"AWS::SQS::Queue"}}})
+        local = copy.deepcopy(TEMPLATE)
+        local["Resources"]["Queue"]["Properties"]["VisibilityTimeout"] = 90
+        self.write("prod/demo.yml",local)
+        with patch("cfn_drift.web_review.load_original",return_value=TEMPLATE):
+            s.compare_audit_sources(s.report,s.aws,AuditProgress(io.StringIO(),False),True)
+            live = s.source_for("demo")
+        result = s.report[0]["local_source"]
+        self.assertEqual(result["path"],"prod/demo.yml")
+        self.assertEqual(result["match_reason"],"resource_identity")
+        self.assertEqual(result["changed_resources"],1)
+        self.assertEqual(live["path"],result["path"])

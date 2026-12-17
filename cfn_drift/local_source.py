@@ -160,19 +160,23 @@ def discover(root, stack, env, loader, selected=None):
             "template": load_file(root, chosen, loader), "manual": False}
 
 
-def catalog(root, env, loader, max_templates=1000):
+def catalog(root, env, loader, max_templates=1000, check_cancelled=None):
     """Enumerate compatible CloudFormation files without requiring a stack match."""
     if env == "auto":
         return {"status": "environment_required", "templates": [], "excluded": 0, "unreadable": 0}
     rows, scanned, excluded, unreadable = [], 0, 0, 0
     limited = False
     for directory, dirs, files in os.walk(root, followlinks=False):
+        if check_cancelled:
+            check_cancelled()
         dirs[:] = sorted(d for d in dirs if d not in SKIP and not d.startswith(".") and not (Path(directory)/d).is_symlink())
         scanned += 1  # also bound directories, including empty trees
         if scanned > LIMIT:
             limited = True
             break
         for name in sorted(files):
+            if check_cancelled:
+                check_cancelled()
             scanned += 1
             if scanned > LIMIT or len(rows) >= max_templates:
                 limited = True
@@ -200,6 +204,86 @@ def catalog(root, env, loader, max_templates=1000):
         row.pop("rank")
     return {"status": "scan_limit" if limited else "listed", "templates": rows,
             "excluded": excluded, "unreadable": unreadable}
+
+
+def match_catalog(root, stack, env, loader, listing, selected=None):
+    """Resolve names against one complete catalog for a batch audit."""
+    if selected:
+        return discover(root, stack, env, loader, selected)
+    if listing["status"] != "listed":
+        return {"status": listing["status"], "candidates": []}
+    ranked = []
+    for row in listing["templates"]:
+        path = Path(row["path"])
+        rank, match = env_score(path, env), match_score(path, stack)
+        if rank is not None and match:
+            ranked.append(((rank, match), row["path"]))
+    ranked.sort(key=lambda item: (-item[0][0], -item[0][1], item[1]))
+    if not ranked:
+        return {"status": "not_found", "candidates": []}
+    paths = [path for _, path in ranked]
+    if len(ranked) > 1 and ranked[0][0] == ranked[1][0]:
+        return {"status": "ambiguous", "candidates": paths}
+    chosen = paths[0]
+    return {"status": "matched", "path": chosen, "candidates": paths,
+            "template": load_file(root, chosen, loader), "manual": False}
+
+
+def resolve_ambiguous(root, stack, env, loader, linked, deployed):
+    """When names tie, use a unique exact set of resource logical IDs and types.
+
+    No fuzzy similarity is used and duplicate identity sets remain ambiguous;
+    editing a property's value does not prevent a legitimate match.
+    """
+    if linked["status"] != "ambiguous":
+        return linked
+    def identity(template):
+        resources = template.get("Resources", {})
+        if not resources or not all(isinstance(value, dict) and isinstance(value.get("Type"), str)
+                                    for value in resources.values()):
+            return None
+        return {(logical, value["Type"]) for logical, value in resources.items()}
+    expected = identity(deployed)
+    if expected is None:
+        return linked
+    ranked = [((env_score(Path(path), env), match_score(Path(path), stack)), path)
+              for path in linked.get("candidates", [])]
+    ranked = [(rank, path) for rank, path in ranked if rank[0] is not None and rank[1]]
+    if not ranked:
+        return linked
+    best = max(rank for rank, _ in ranked)
+    matches = []
+    for rank, path in ranked:
+        if rank != best:
+            continue
+        try:
+            template = load_file(root, path, loader)
+        except (ReviewError, OSError):
+            return linked  # incomplete evidence is not a unique match
+        if identity(template) == expected:
+            matches.append((path, template))
+    if len(matches) != 1:
+        return linked
+    path, template = matches[0]
+    return {**linked, "status": "matched", "path": path, "template": template,
+            "manual": False, "match_reason": "resource_identity"}
+
+
+def reconciliation_snapshot(deployed, local, aws_resources):
+    """Report identifiers and changed paths only, not template or AWS property values."""
+    statuses = {row["logical_id"]: row["status"] for row in aws_resources}
+    rows = [{"logical_id": row["logical_id"], "status": row["status"],
+             "aws_status": statuses.get(row["logical_id"], "NOT_AUDITED"),
+             "paths": [item["path"] for item in row["differences"]]}
+            for row in inventory(deployed, local)]
+    present = {row["logical_id"] for row in rows}
+    rows.extend({"logical_id": logical, "status": "AWS_ONLY", "aws_status": aws_status, "paths": []}
+                for logical, aws_status in statuses.items() if logical not in present)
+    rows.sort(key=lambda row: row["logical_id"])
+    sections = differences({k:v for k,v in deployed.items() if k != "Resources"},
+                           {k:v for k,v in local.items() if k != "Resources"})
+    return {"resources": rows, "changed_resources": sum(row["status"] not in ("MATCH", "AWS_ONLY") for row in rows),
+            "section_paths": [item["path"] for item in sections]}
 
 
 def differences(before, after):

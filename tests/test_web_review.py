@@ -252,14 +252,17 @@ class ReviewTests(unittest.TestCase):
                 {"StackName":"a-stack", "StackId":"arn:a", "StackStatus":"CREATE_COMPLETE", "ParentId":"arn:p"},
                 {"StackName":"deleted", "StackId":"arn:d", "StackStatus":"DELETE_COMPLETE"},
             ]
-            s.aws.call.return_value = {"StackSummaries":rows}
+            s.aws.call.side_effect = [{"Account":"123456789012"}, {"StackSummaries":rows}]
             req = {"revision": s.revision}
             result = s.dispatch("list-audit-stacks", req)
             self.assertEqual([row["name"] for row in result["stacks"]], ["a-stack","z-stack"])
             self.assertTrue(result["stacks"][0]["nested"])
             self.assertEqual(result["profile"], "test")
             self.assertEqual(result["region"], "us-east-1")
-            s.aws.call.assert_called_once_with("cloudformation", "list-stacks")
+            self.assertEqual(result["account"], "123456789012")
+            self.assertEqual(result["environment"], "auto")
+            self.assertEqual([call.args for call in s.aws.call.call_args_list],
+                             [("sts","get-caller-identity"),("cloudformation","list-stacks")])
             with self.assertRaises(ReviewError):
                 s.dispatch("list-audit-stacks", {"revision":"stale"})
             s.running = True

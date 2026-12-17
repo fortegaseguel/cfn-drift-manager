@@ -130,3 +130,8 @@ CONSOLE_CSS += """
 .console #audit-manual-row{margin-top:12px}
 .console #audit-stack-status{margin-bottom:0}
 """
+
+CONSOLE_CSS += """
+.console #active-account{font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.console #source-context{margin-top:8px}
+"""

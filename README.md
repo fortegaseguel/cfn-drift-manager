@@ -2,7 +2,7 @@
 
 Personal, provider-native CLI for auditing CloudFormation drift, investigating SQS queue deletions, and selectively repairing missing dead-letter queues without redeploying the stack.
 
-**Status:** v0.6.2. Audit supports all resource types exposed by CloudFormation; remediation is intentionally limited to SQS DLQ recreation and tag-only discrepancies. Not a general-purpose auto-repair engine.
+**Status:** v0.6.3. Audit supports all resource types exposed by CloudFormation; remediation is intentionally limited to SQS DLQ recreation and tag-only discrepancies. Not a general-purpose auto-repair engine.
 
 ## Install
 
@@ -97,8 +97,11 @@ cfn-drift ui --profile Production --region us-east-1 \
   --templates-dir ~/infrastructure
 ```
 
-For accounts whose profile names are not environment names, select the environment
-in the console or explicitly configure the actual STS account IDs at startup (example IDs):
+The top-bar AWS profile is the only account selector. The console verifies the
+account with STS before enabling audit actions, and displays the inferred
+environment. Linking or browsing local templates does not require a selected
+stack. For accounts whose profile names are not environment names, configure
+the actual STS account IDs at startup (example IDs):
 
 ```bash
 cfn-drift ui --profile work --region us-east-1 \
@@ -114,7 +117,8 @@ Production matches `prod` / `production`; development and staging can match
 environment. Exact environment directories take precedence over environment
 words in project or file names (for example, a file named `worker-prod.yml`
 under `staging/` is still a staging template). Untagged paths are fallback candidates. An unknown environment
-requires an explicit selection. **Shared** searches only untagged paths.
+requires an explicit startup account mapping (or initial `--template-env`).
+The **shared** environment searches only untagged paths.
 For example, a stack named `message-bus` can match
 `project/message-bus/production.yaml`, `production/message-bus.yml` or
 `message-bus-prod.json`. The resolver reads YAML/JSON only and validates
@@ -138,14 +142,25 @@ remains linked when switching profiles; the catalog is refreshed for the
 new account. Only valid CloudFormation YAML/JSON templates are listed;
 skipped files and incomplete scans are indicated.
 
-After auditing, click **Compare local and deployed templates** on a stack.
+When a directory is linked, a UI audit automatically indexes the local
+templates once, matches each audited stack by name and compares the original
+deployed definition with the local definition. This works for one stack or
+**All stacks**, including nested stacks. The stack overview links to the
+three-source comparison snapshot, with local-only/deployed-only resources,
+changed resource paths and the AWS drift status from the same audit.
+An all-stack audit also lists local templates without a name match and unresolved
+candidates. Equal-ranked names are resolved against the deployed template if exactly one
+candidate has the same nonempty logical resource ID and type set; otherwise
+manual review is required. No fuzzy guess is made.
+Open **Compare local and deployed templates** to retrieve fresh values on demand.
 The inventory includes local-only or deployed-only resources, structural changes
 to resource definitions, non-resource template sections, and the AWS drift
 status from the last audit. Open a resource to see the three columns:
 local source, original deployed template (with resolved stack expectations),
 and actual AWS properties reported by CloudFormation. A local-only change is
-not necessarily AWS drift. Local source resolution and comparison are on demand,
-not baked into static HTML/PDF audit exports.
+not necessarily AWS drift. The HTML/PDF exports contain the automatically
+reconciled identifiers, statuses and paths, never raw property values.
+Full property values are only retrieved in the live review.
 
 Reconciliation directions:
 - **Keep local:** export the local draft as a deployment proposal with its

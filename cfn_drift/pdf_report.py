@@ -78,6 +78,18 @@ def render_pdf(report, meta, lang="en"):
         story.append(p(f'{stack_name(entry["stack"])} · {stack_status(entry)}',subheading))
         if entry.get("error"):
             story.append(p(f'{t("Audit error")}: {entry["error"]}'))
+        local = entry.get("local_source")
+        if local:
+            story.append(p(f'{t("Local comparison")}: {t(local["status"])} · {local.get("path","")}'))
+            if local["status"] == "matched":
+                local_rows = [[p(t(x),headcell) for x in ("Logical ID","Local comparison","AWS drift status","Changed template paths")]]
+                for row in local["resources"]:
+                    local_rows.append([p(row["logical_id"],cell),p(t(row["status"]),cell),p(row["aws_status"],cell),p("; ".join(row["paths"]) or "—",cell)])
+                story.append(table(local_rows,[.27,.20,.18,.35]))
+                if local.get("section_paths"):
+                    story.append(p(t("Template section changes")+": "+"; ".join(local["section_paths"]),small))
+            elif local.get("candidates"):
+                story.append(p("; ".join(local["candidates"]),small))
         resources = entry.get("resources",[])
         if not resources:
             story.append(p(t("No resources inventoried."),small))
@@ -89,6 +101,12 @@ def render_pdf(report, meta, lang="en"):
             differences = "\n".join(f'{d.get("kind","")}: {d.get("path","")}' for d in r.get("differences",[]))
             rows.append([p(ident,cell),p(r["type"],cell),p(r["status"],cell),p(differences or "—",cell)])
         story.append(table(rows,[.30,.22,.14,.34]))
+    if meta.get("local_source"):
+        for key,label in (("unmatched_templates","Local templates without a stack-name match"),("unresolved_templates","Other or unresolved local candidates")):
+            if key in meta["local_source"]:
+                story.append(p(t(label),heading))
+                for name in meta["local_source"][key]:
+                    story.append(p(name,small))
     def footer(canvas, document):
         canvas.setStrokeColor(line)
         canvas.line(35,29,landscape(A4)[0]-35,29)
