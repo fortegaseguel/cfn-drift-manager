@@ -135,3 +135,16 @@ CONSOLE_CSS += """
 .console #active-account{font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .console #source-context{margin-top:8px}
 """
+
+CONSOLE_CSS += """
+.stack-choices{max-height:260px;overflow:auto;border:1px solid #aab9c2;border-radius:5px;padding:8px;background:white}
+.stack-choice{display:flex;align-items:center;gap:8px;padding:6px;font-size:13px}
+.stack-choice input{width:auto;flex:none}
+.scoped-template,.reconcile-property{border-top:1px solid #d8e0e5;padding:16px 0}
+.reconcile-property textarea{width:100%;font-family:monospace;padding:10px;margin:8px 0;border:1px solid #aab9c2;border-radius:4px}
+.reconcile-property button{margin:6px 8px 6px 0}
+.reconcile-property h4{margin:4px 0 10px}
+#home-stack-list details{padding:9px;border-bottom:1px solid #e1e7eb}
+#batch-feedback label{display:block;margin:12px 0}
+#batch-feedback input{display:block;width:100%}
+"""

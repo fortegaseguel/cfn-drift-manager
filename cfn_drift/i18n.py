@@ -174,3 +174,29 @@ def static_markup(lang, markup):
         return match.group(1) + '="' + escape(tr(lang, unescape(match.group(2))), quote=True) + '"'
     markup = re.sub(r">([^<>]+)<", text, markup)
     return re.sub(r'(aria-label|placeholder|title)="([^"]*)"', attr, markup)
+
+ES.update({
+    "Home":"Inicio","Account overview":"Resumen de la cuenta","Local templates":"Templates locales",
+    "Stacks and tags":"Stacks y etiquetas","Selected stacks":"stacks seleccionados",
+    "Matching selected stacks…":"Buscando templates de los stacks seleccionados…",
+    "Create local template":"Crear template local","Loading audit snapshot…":"Cargando resultado de auditoría…",
+    "No editable property differences in this audit.":"No hay diferencias de propiedades editables en esta auditoría.",
+    "Keep this value":"Conservar este valor","Final value (JSON)":"Valor final (JSON)","Remove property":"Eliminar propiedad",
+    "Staged":"Pendiente de aplicar","Stage manual value":"Añadir valor manual","Remove decision":"Quitar decisión",
+    "Decision removed":"Decisión eliminada","Pending changes":"Cambios pendientes","Staged decisions":"decisiones pendientes",
+    "Save template":"Guardar template","Deploy":"Desplegar","Save new files":"Guardar archivos nuevos",
+    "Preparing drift-aware change sets…":"Preparando Change Sets con detección de drift…",
+    "Review every change, including unexpected changes, replacements and ignored properties. Deployment is not atomic across stacks.":"Revisa todos los cambios, incluidos los imprevistos, reemplazos y propiedades ignoradas. El despliegue entre stacks no es atómico.",
+    "Execute change sets":"Ejecutar Change Sets",
+    "Resolved or inherited value: edit the final JSON manually to preserve template semantics":"Valor resuelto o heredado: edita el JSON final manualmente para conservar la semántica del template.",
+    "No live audit evidence available. Run a new audit.":"No hay evidencia de auditoría en memoria. Ejecuta una auditoría nueva.",
+    "Template snapshot unavailable. Run a new audit after linking the template directory.":"No hay una copia del template auditado. Ejecuta otra auditoría después de vincular la carpeta."
+})
+ES.update({
+    "Local templates without a matching stack":"Templates locales sin stack asociado",
+    "The candidate uses the deployed template plus staged decisions. Unselected local edits are not included.":"El candidato parte del template desplegado e incorpora las decisiones pendientes. No incluye cambios locales que no seleccionaste.",
+    "Replace audited local file (backup created)":"Reemplazar el archivo local auditado (se crea respaldo)",
+    "Save template files":"Guardar archivos de template"
+})
+ES.update({"Review differences":"Revisar diferencias","Generated locally by CFN Drift Manager · Audit snapshot.":"Generado localmente por CFN Drift Manager · Resultado de auditoría."})
+ES.update({"Run the audit to capture the linked template.":"Ejecuta la auditoría para capturar el template vinculado."})

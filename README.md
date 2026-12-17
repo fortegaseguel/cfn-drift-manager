@@ -99,8 +99,8 @@ cfn-drift ui --profile Production --region us-east-1 \
 
 The top-bar AWS profile is the only account selector. The console verifies the
 account with STS before enabling audit actions, and displays the inferred
-environment. Linking or browsing local templates does not require a selected
-stack. For accounts whose profile names are not environment names, configure
+environment. Linking a directory requires a connected profile; selecting stacks determines
+which templates are displayed. For accounts whose profile names are not environment names, configure
 the actual STS account IDs at startup (example IDs):
 
 ```bash
@@ -129,57 +129,50 @@ is inferred from arbitrary file contents. Configure an explicit account mapping
 if profile names are misleading. The root and bindings are session-local;
 pass startup flags for repeatable configuration.
 
-Use **Browse environment templates** to inventory the single linked root by
-project and environment, including templates without a matching stack name.
-The console identifies the current account via STS, lists existing stacks in
-the current region, and suggests stack matches by name. Search by file or stack,
-filter by project, inspect a template's contents, then select an audited stack
-to compare. If the stack has not been audited, the console fills in the audit
-configuration for you to run. Name matches are suggestions, not proof of
-deployment; different projects may have templates with identical names.
-No folder needs to be configured separately for each environment. The root
-remains linked when switching profiles; the catalog is refreshed for the
-new account. Only valid CloudFormation YAML/JSON templates are listed;
-skipped files and incomplete scans are indicated.
+### Interactive reconciliation
 
-When a directory is linked, a UI audit automatically indexes the local
-templates once, matches each audited stack by name and compares the original
-deployed definition with the local definition. This works for one stack or
-**All stacks**, including nested stacks. The stack overview links to the
-three-source comparison snapshot, with local-only/deployed-only resources,
-changed resource paths and the AWS drift status from the same audit.
-An all-stack audit also lists local templates without a name match and unresolved
-candidates. Equal-ranked names are resolved against the deployed template if exactly one
-candidate has the same nonempty logical resource ID and type set; otherwise
-manual review is required. No fuzzy guess is made.
-Open **Compare local and deployed templates** to retrieve fresh values on demand.
-The inventory includes local-only or deployed-only resources, structural changes
-to resource definitions, non-resource template sections, and the AWS drift
-status from the last audit. Open a resource to see the three columns:
-local source, original deployed template (with resolved stack expectations),
-and actual AWS properties reported by CloudFormation. A local-only change is
-not necessarily AWS drift. The HTML/PDF exports contain the automatically
-reconciled identifiers, statuses and paths, never raw property values.
-Full property values are only retrieved in the live review.
+The **Home** page shows account stack and local template counts, stack tags on
+expansion, and the latest audit KPIs. In **Audit**, search the account's stack
+list by keyword (case, hyphens and underscores are ignored), then check one or
+more stacks, or **All stacks**. Selections survive folder linking, language
+changes and audit completion in the same browser tab. The scope also drives
+automatic local template matching; no second stack selector is needed.
 
-Reconciliation directions:
-- **Keep local:** export the local draft as a deployment proposal with its
-  differences from the deployed template.
-- **Keep deployed:** export a copy of the local draft that restores the selected
-  resource's deployed definition, preserving other local resources and sections.
-- **Keep AWS reality:** merge supported literal changes into a copy of the local
-  draft; preserve unrelated local changes and tag keys. Conflicting local
-  literals require an explicit override and preview. Intrinsics, inherited
-  values, transforms and unsupported changes remain manual.
-- **Keep template / AWS repair:** existing, restricted SQS repair adapter.
-- **Manual review:** export evidence including the linked local resource.
+If a template is missing, choose a relative YAML/JSON path inside the linked
+root and create it from CloudFormation's original deployed template. Existing
+files are not overwritten. Ambiguous matches require explicit selection.
+For all stacks, unmatched local templates are also listed.
 
-All proposals are new private JSON files; the tool never overwrites your source
-tree or automatically deploys a local template. JSON export does not preserve
-YAML comments or formatting. Review parameters, dependencies, and deployer
-configuration before deployment; the tool does not resolve local parameter
-values or predict the fully processed result of macros. Actual property values
-are only those CloudFormation reports, not a complete service API inventory.
+Run the audit and expand a resource to review each changed property in three
+columns: local template, original deployed template and AWS-reported actual
+value, with resolved stack expectations where applicable. The review uses
+the captured audit data rather than starting another drift detection.
+Choose a source or edit the final value as JSON; each choice is staged.
+For inherited tags or intrinsic values, use the manual editor rather than
+flattening expressions without review. Actual values are only those
+CloudFormation reports. Raw values remain in session memory, not audit reports.
+
+At the bottom, **Save template** writes the staged candidate locally without
+deploying. By default it creates a new file; explicitly opting to replace the
+audited local file creates a backup and rejects changed source files.
+The candidate starts from the original deployed template and applies only
+staged property decisions; unselected local edits are not included.
+YAML comments and formatting are not preserved.
+
+**Deploy** prepares drift-aware CloudFormation UPDATE change sets using
+`--deployment-mode REVERT_DRIFT` and previous parameter values. A current AWS
+CLI supporting this mode is required; there is no silent fallback to a regular
+change set. All detected drift properties in the targeted stacks must have
+decisions; deleted resources require dedicated recovery. Nested-stack updates
+and templates larger than the inline limit require the normal deployer.
+Review all returned AWS changes, replacements and ignored properties before
+typing `DEPLOY`. The tool requests execution, not completion; multiple stack
+updates are not atomic. Change sets can contain dependent changes beyond the
+selected properties. Use an appropriately scoped deployment role.
+
+The older CLI repair and investigation commands remain available. New audits,
+profile switches and source changes invalidate staged reconciliation; review
+again before applying changes.
 
 ## Terminal views
 
@@ -286,7 +279,6 @@ Mocked tests exercise plan-only behavior, safe DLQ selection, state changes, acc
 
 ## Roadmap
 
-- Drift-aware CloudFormation change set preview (REVERT_DRIFT), explicit approval after full impact review.
 - Policy/attribute repairs via dedicated allowlisted adapters, SNS and CloudWatch next.
 - S3 historical CloudTrail investigations with bounded date ranges.
 - Multi-profile/region inventory, scheduled read-only audits.

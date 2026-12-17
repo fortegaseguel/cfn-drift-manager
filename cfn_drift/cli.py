@@ -131,7 +131,7 @@ def drift_summary(d):
             "differences": [{"path": p.get("PropertyPath"), "kind": p.get("DifferenceType")}
                             for p in d.get("PropertyDifferences", [])]}
 
-def audit(aws, stack, visited, progress=None):
+def audit(aws, stack, visited, progress=None, capture=None):
     if stack in visited:
         return []
     visited.add(stack)
@@ -150,7 +150,10 @@ def audit(aws, stack, visited, progress=None):
         progress.discover(children)
     found = {}
     try:
-        found = {d["LogicalResourceId"]: drift_summary(d) for d in wait_drift(aws, stack, progress=progress)}
+        raw = wait_drift(aws, stack, progress=progress)
+        if capture is not None:
+            capture.update({(stack, d["LogicalResourceId"]): d for d in raw})
+        found = {d["LogicalResourceId"]: drift_summary(d) for d in raw}
     except Failure as exc:
         errors.append("Drift detection: " + str(exc))
     # Inventory resources even if CloudFormation omits them from drift detection.
@@ -168,7 +171,7 @@ def audit(aws, stack, visited, progress=None):
     if progress:
         progress.complete(stack, error=bool(errors))
     for child in children:
-        result += audit(aws, child, visited, progress)
+        result += audit(aws, child, visited, progress, capture)
     return result
 
 

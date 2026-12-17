@@ -111,9 +111,9 @@ def match_score(relative, stack):
     stripped = [w for w in target if w not in aliases]
     for i, part in enumerate(reversed(relative.with_suffix("").parts)):
         words = tokens(part)
-        if words == target:
+        if words == target or "".join(words) == "".join(target):
             return 4 if i == 0 else 2
-        if stripped and [w for w in words if w not in aliases] == stripped:
+        if stripped and "".join(w for w in words if w not in aliases) == "".join(stripped):
             return 3 if i == 0 else 1
     return 0
 

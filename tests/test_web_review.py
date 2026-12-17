@@ -93,7 +93,7 @@ class ReviewTests(unittest.TestCase):
             s = self.session(tmp)
             req = {"key":"0:0","revision":s.revision}
             page = s.page()
-            for text in ("Run audit", "Plan &amp; Repair", "Verify resource", "Investigate deletion", "Review live differences"):
+            for text in ("Run audit", "Plan &amp; Repair", "Verify resource", "Investigate deletion", "Review differences"):
                 self.assertIn(text,page)
             with patch.object(cli,"audit",return_value=REPORT):
                 s.dispatch("audit",{"stack":"demo","revision":s.revision})
