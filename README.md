@@ -126,7 +126,7 @@ that files have a CloudFormation Resources mapping; it skips symlinks,
 hidden folders and common dependency/output folders. Ambiguous or unmatched
 paths can be bound manually, relative to the linked directory. No account
 is inferred from arbitrary file contents. Configure an explicit account mapping
-if profile names are misleading. The root and bindings are session-local;
+if profile names are misleading. The global directory is saved in local application settings; ambiguous stack-to-file bindings are session-local;
 pass startup flags for repeatable configuration.
 
 ### Interactive reconciliation
@@ -292,3 +292,7 @@ References:
 - [SQS CloudTrail logging](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/logging-using-cloudtrail.html)
 
 Verification and investigation jobs run sequentially with progress and local cancellation. Completed diagnostic results remain available after cancellation; in-flight AWS work or historical queries may continue on AWS. Diagnostic jobs are read-only and do not overwrite the audit report.
+
+### Global settings and help
+
+Open **Settings** to link the shared project directory, persisted locally in `$XDG_CONFIG_HOME/cfn-drift-manager/settings.yaml` (default `~/.config`). An explicit `--templates-dir` overrides the saved directory at startup. Auditing, reconciliation, verification and investigation use the same source. Linking or unlinking no longer reloads the browser or clears selected resources or AWS audit evidence. Changing the source preserves staged property values but revokes approvals and invalidates prepared change sets. The already exported report remains the original snapshot; run another audit to export updated local comparisons. Directory changes are disabled while a job runs. Each tool has an expandable bilingual usage guide.

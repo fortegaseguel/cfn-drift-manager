@@ -21,12 +21,13 @@ from .review import ReviewError, snapshot, view, adopt_candidate, save_candidate
 
 from . import local_source as source
 from . import reconcile
+from . import settings
 from .folder_picker import FolderPicker
 
 SCRIPT = """
 const t=(text,params={})=>(translations[text]||text).replace(/\\{(\\w+)\\}/g,(m,k)=>params[k]??m);
 const token=document.querySelector('meta[name="review-token"]').content;
-const revision=document.querySelector('meta[name="review-revision"]').content;
+let revision=document.querySelector('meta[name="review-revision"]').content;
 const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
 const fmt=v=>v===null||v===undefined?('('+t('not reported')+')'):typeof v==='string'?v:JSON.stringify(v,null,2);
 async function api(action,key,extra={}){
@@ -208,11 +209,15 @@ document.querySelectorAll('button.source-stack').forEach(b=>b.addEventListener('
 const sourceConfig=document.getElementById('save-source');
 
 const catalogPanel=document.getElementById('source-catalog');
+let linkedRoot=document.getElementById('source-root').value,sourceBusy=false;
+const configStatus=document.getElementById('source-status');
 let scopeGeneration=0,scopeTimer;
 async function browseTemplates(){
   const generation=++scopeGeneration, stack=auditTarget();
   catalogPanel.replaceChildren();
-  if(!stack||!document.getElementById('source-root').value)return;
+  if(!linkedRoot){catalogPanel.append(el('p',t('Link a template directory in Settings.'),'muted'));return;}
+  if(!stack){catalogPanel.append(el('p',t('Select stacks to see their local templates.'),'muted'));return;}
+  if(auditLocked){catalogPanel.append(el('p',t('Template actions are paused while an operation runs.'),'muted'));return;}
   catalogPanel.append(el('p',t('Matching selected stacks…')));
   try{
     const data=await api('source-scope',null,{stack});
@@ -237,7 +242,7 @@ async function browseTemplates(){
         }
         item.append(path,actionButton(t(row.status==='not_found'?'Create local template':'Bind selected template'),async()=>{
           try{await api(row.status==='not_found'?'source-create':'source-scope-bind',null,{stack:row.stack,path:path.value});
-            await browseTemplates();await pending();document.getElementById('source-status').textContent=t('Run the audit to capture the linked template.');}
+            await browseTemplates();await pending();document.getElementById('source-status').textContent=t('Local template linked. Existing AWS audit is unchanged.');}
           catch(e){item.append(el('p',e.message,'error'));}
         }));
       }
@@ -249,20 +254,39 @@ async function browseTemplates(){
       catalogPanel.append(extras);
     }
   }catch(e){if(generation===scopeGeneration)catalogPanel.replaceChildren(el('p',e.message,'error'));}
+  updateSourceControls();
 }
 function scheduleSources(){++scopeGeneration;clearTimeout(scopeTimer);if(!document.getElementById('source-menu').hidden)scopeTimer=setTimeout(browseTemplates,250);}
+function updateSourceControls(){
+  const locked=auditLocked||sourceBusy;
+  sourceConfig.disabled=locked;document.getElementById('choose-source-folder').disabled=locked;document.getElementById('source-root').disabled=locked;
+  catalogPanel.querySelectorAll('button,input,select').forEach(control=>control.disabled=locked);
+  document.getElementById('source-lock-message').hidden=!auditLocked;
+  document.getElementById('linked-root-label').textContent=linkedRoot||t('No directory linked');
+}
 sourceConfig.addEventListener('click',async()=>{
-  sourceConfig.disabled=true;
-  const status=document.getElementById('source-status');
+  if(auditLocked||sourceBusy)return;
+  sourceBusy=true;updateAuditControls();updateDiagnosticControls();
   try{
-    await api('source-config',null,{root:document.getElementById('source-root').value});
-    location.reload();
-  }catch(e){status.textContent=e.message;sourceConfig.disabled=false;}
+    const result=await api('source-config',null,{root:document.getElementById('source-root').value});
+    revision=result.revision;linkedRoot=result.root;document.getElementById('source-root').value=linkedRoot;
+    configStatus.textContent=t(result.configured?'Directory linked.':'Directory unlinked.')+(result.changed&&result.pending?' '+t('Pending decisions kept; approve them again before deployment.'):'');
+    if(result.changed){
+      // A previous report remains the original audit; invalidate only stale local comparison panels.
+      document.querySelectorAll('.review-panel,.source-catalog-detail').forEach(p=>p.replaceChildren());
+      catalogPanel.replaceChildren();document.getElementById('batch-feedback').replaceChildren();
+      if(!auditLocked)await pending();
+    }
+    if(linkedRoot&&accountConnected){try{const home=await api('source-home',null);document.getElementById('home-templates').textContent=home.count??'—';}catch{}}
+    else document.getElementById('home-templates').textContent='—';
+    scheduleSources();
+  }catch(e){configStatus.textContent=e.message;}
+  finally{sourceBusy=false;updateAuditControls();updateDiagnosticControls();}
 });
 const chooseFolder=document.getElementById('choose-source-folder');
 chooseFolder.addEventListener('click',async()=>{
   const input=document.getElementById('source-root'),status=document.getElementById('source-status');
-  chooseFolder.disabled=true;sourceConfig.disabled=true;status.textContent=t('Select a folder in your desktop dialog…');
+  if(auditLocked||sourceBusy)return;sourceBusy=true;updateAuditControls();updateDiagnosticControls();status.textContent=t('Select a folder in your desktop dialog…');
   try{
     await api('folder-picker-start',null,{initial:input.value,lang:document.documentElement.lang});
     while(true){
@@ -275,10 +299,10 @@ chooseFolder.addEventListener('click',async()=>{
       await new Promise(resolve=>setTimeout(resolve,350));
     }
   }catch(e){status.textContent=e.message;}
-  finally{chooseFolder.disabled=false;sourceConfig.disabled=false;}
+  finally{sourceBusy=false;updateAuditControls();updateDiagnosticControls();}
 });
 function maybeReview(item){
-  if(!item||(!['MODIFIED','DELETED'].includes(item.dataset.status)&&!document.getElementById('source-root').value))return;
+  if(!item||(!['MODIFIED','DELETED'].includes(item.dataset.status)&&!linkedRoot))return;
   const b=item.querySelector('button.review');
   if(b&&!b.disabled&&!b.nextElementSibling.hasChildNodes())review(b);
 }
@@ -288,7 +312,8 @@ const tabLinks=[...document.querySelectorAll('nav [data-tab]')];
 function selectTab(tab){
   for(const link of tabLinks){if(link.dataset.tab===tab)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');}
   document.getElementById('home-menu').hidden=tab!=='home';
-  document.getElementById('audit-menu').hidden=tab==='home';
+  document.getElementById('audit-menu').hidden=['home','settings'].includes(tab);
+  document.getElementById('settings-menu').hidden=tab!=='settings';
   const diagnostic=['verify','investigate'].includes(tab);
   document.getElementById('diagnostic-resources').hidden=!diagnostic;
   document.getElementById('run-audit').hidden=diagnostic;
@@ -297,11 +322,13 @@ function selectTab(tab){
   document.getElementById('investigate-menu').hidden=tab!=='investigate';
   document.getElementById('audit-results').hidden=!['audit','repair'].includes(tab);
   document.getElementById('batch-menu').hidden=!['audit','repair'].includes(tab);
-  document.getElementById('source-menu').hidden=!['audit','repair'].includes(tab);
-  document.getElementById('page-title').textContent=t({home:'Home',audit:'Audit stacks',repair:'Plan & Repair',verify:'Verify resource',investigate:'Investigate deletion'}[tab]);
+  document.getElementById('source-menu').hidden=!['audit','repair','verify','investigate'].includes(tab);
+  document.querySelectorAll('[data-tool-help]').forEach(panel=>panel.hidden=panel.dataset.toolHelp!==tab);
+  document.getElementById('page-title').textContent=t({home:'Home',audit:'Audit stacks',repair:'Plan & Repair',verify:'Verify resource',investigate:'Investigate deletion',settings:'Settings'}[tab]);
 }
 function tabFromHash(){
   const hash=location.hash;
+  if(hash==='#settings-menu')return 'settings';
   if(hash==='#verify-menu')return 'verify';
   if(hash==='#investigate-menu')return 'investigate';
   if(hash==='#overview'||hash.startsWith('#resource-')||hash.startsWith('#stack-')||hash.startsWith('#group-')||hash.startsWith('#index-')||hash==='#resource-inventory')return 'repair';
@@ -403,10 +430,11 @@ function auditTarget(){return allSelected?'all':selected.size?[...selected]:null
 function updateAuditControls(){
   auditManualRow.hidden=true;
   auditSearch.disabled=auditLocked||stacksLoading;auditRefresh.disabled=auditLocked||stacksLoading;
-  auditButton.disabled=auditLocked||!accountConnected||!auditTarget()||stacksLoading;
+  auditButton.disabled=auditLocked||sourceBusy||!accountConnected||!auditTarget()||stacksLoading;
   auditSelect.querySelectorAll('input').forEach(i=>i.disabled=auditLocked||stacksLoading);
   auditAll.disabled=auditLocked||stacksLoading||!stacksLoaded||!availableStacks.length;
   auditClear.disabled=auditLocked||stacksLoading||(!allSelected&&!selected.size);
+  updateSourceControls();
 }
 function paintAuditStacks(){
   const q=normalize(auditSearch.value);
@@ -463,10 +491,10 @@ async function loadAuditStacks(){
       d.addEventListener('toggle',async()=>{if(d.open&&!d.querySelector('pre')){try{const info=await api('stack-tags',null,{stack:row.stack});d.append(el('pre',fmt(info.tags)));}catch(e){d.append(el('pre',e.message));}}});
       homeRows.append(d);
     }
-    if(document.getElementById('source-root').value){
+    if(linkedRoot){
       try{const home=await api('source-home',null);document.getElementById('home-templates').textContent=home.count??'—';}catch{}
-      scheduleSources();
     }
+    scheduleSources();
   }catch(e){accountConnected=false;showAccountContext({});auditStackStatus.textContent=e.message;}
   finally{stacksLoading=false;updateAuditControls();document.dispatchEvent(new Event("stack-scope-change"));}
 }
@@ -659,7 +687,7 @@ function updateDiagnosticControls(){
   diagnosticCount.textContent=rows.length+' '+t('Resources')+' · '+selected.size+' '+t('Selected resources');
   diagnosticLoad.disabled=diagLoading||diagRunning||!accountConnected||!diagnosticTargets().length||auditLocked;
   diagnosticStop.hidden=!diagLoading;
-  for(const action of ['verify','investigate'])document.getElementById('run-'+action).disabled=diagLoading||diagRunning||!diagSelection[action].size||auditLocked;
+  for(const action of ['verify','investigate'])document.getElementById('run-'+action).disabled=diagLoading||diagRunning||sourceBusy||!diagSelection[action].size||auditLocked;
 }
 diagnosticLoad.addEventListener('click',async()=>{
   const targets=diagnosticTargets(),generation=++diagGeneration;if(!targets.length)return;
@@ -681,7 +709,7 @@ diagnosticSearch.addEventListener('input',()=>{document.getElementById('diagnost
 diagnosticAll.addEventListener('change',()=>{const selected=diagSelection[diagnosticMode()];for(const row of visibleDiagnosticRows()){const key=resourceKey(row);if(diagnosticAll.checked)selected.add(key);else selected.delete(key);}paintDiagnosticRows();});
 document.getElementById('clear-diagnostic-resources').addEventListener('click',()=>{diagSelection[diagnosticMode()].clear();paintDiagnosticRows();});
 document.addEventListener('stack-scope-change',syncDiagnosticScope);
-window.addEventListener('hashchange',()=>{syncDiagnosticScope();if(['audit','repair'].includes(tabFromHash()))scheduleSources();});
+window.addEventListener('hashchange',()=>{syncDiagnosticScope();if(['audit','repair','verify','investigate'].includes(tabFromHash()))scheduleSources();});
 const historyMode=document.getElementById('investigate-history');
 historyMode.addEventListener('change',()=>{document.getElementById('historical-settings').hidden=historyMode.value!=='logs';});
 function diagnosticTable(headers){
@@ -775,7 +803,7 @@ else if(document.body.dataset.running!=='true')api('diagnostic-status',null).the
 
 
 class ReviewSession:
-    def __init__(self, aws, report, meta, directory, cli, templates_dir=None, template_env="auto", account_env=None):
+    def __init__(self, aws, report, meta, directory, cli, templates_dir=None, template_env="auto", account_env=None, settings_path=None):
         self.aws, self.report, self.meta, self.directory, self.cli = aws, report, meta, directory, cli
         self.token = secrets.token_urlsafe(32)
         self.nonce = secrets.token_urlsafe(24)
@@ -796,6 +824,7 @@ class ReviewSession:
         self.diagnostic = {}
         self.diagnostic_resources = {}
         self.source_root = source.root_path(templates_dir) if templates_dir else None
+        self.settings_path = settings_path
         self.default_env = template_env
         self.initial_profile = aws.profile
         self.account_env = dict(account_env or {})
@@ -825,6 +854,32 @@ class ReviewSession:
         if env == "auto":
             env = source.infer_environment(aws.profile)
         return account, env
+
+    def refresh_snapshot_sources(self, root, bindings=None, only=None):
+        """Reassociate local files without changing the captured AWS audit baseline."""
+        bindings = bindings or {}
+        snapshots = dict(self.snapshots)
+        targets = [stack for stack in snapshots if only is None or stack==only]
+        if not targets:
+            return snapshots
+        if not root:
+            for stack in targets:
+                snapshots[stack] = (snapshots[stack][0],None,None)
+            return snapshots
+        account,env = self.source_identity()
+        listing = source.catalog(root,env,self.cli.TemplateLoader)
+        for stack in targets:
+            deployed = snapshots[stack][0]
+            try:
+                if stack.startswith("arn:") and stack.split(":")[4] != account:
+                    raise ReviewError("Stack belongs to a different account")
+                linked = source.match_catalog(root,stack,env,self.cli.TemplateLoader,listing,bindings.get((account,stack)))
+                if linked["status"]=="ambiguous":
+                    linked = source.resolve_ambiguous(root,stack,env,self.cli.TemplateLoader,linked,deployed)
+                snapshots[stack] = (deployed,linked.get("template"),linked.get("path") if linked["status"]=="matched" else None)
+            except (ReviewError,OSError,self.cli.Failure,ValueError,TypeError):
+                snapshots[stack] = (deployed,None,None)
+        return snapshots
 
     def source_for(self, stack):
         if not self.source_root:
@@ -1462,8 +1517,9 @@ class ReviewSession:
             else:
                 source.discover(self.source_root,stack,env,self.cli.TemplateLoader,selected=relative)
             self.bindings[(account,stack)] = relative
-            self.snapshots.pop(stack,None)
-            self.staged.clear(); self.approved.clear(); self.change_sets.clear()
+            self.snapshots = self.refresh_snapshot_sources(self.source_root,self.bindings,only=stack)
+            self.approved = {key for key in self.approved if key[0]!=stack}
+            self.change_sets.clear(); self.plans.clear()
             return {"path":relative}
         if action == "folder-picker-start":
             if self.folder_picker is not None:
@@ -1490,14 +1546,21 @@ class ReviewSession:
             if not isinstance(value, str):
                 raise ReviewError("Invalid source configuration")
             new_root = source.root_path(value) if value.strip() else None
-            if new_root:
-                self.source_identity()
-            self.source_root = new_root
-            self.snapshots.clear(); self.staged.clear(); self.approved.clear(); self.change_sets.clear()
-            self.bindings.clear()
-            self.plans.clear()
-            self.revision = secrets.token_urlsafe(12)
-            return {"configured": bool(new_root)}
+            changed = new_root != self.source_root
+            if changed:
+                snapshots = self.refresh_snapshot_sources(new_root)
+                if self.settings_path:
+                    settings.save_directory(self.settings_path,new_root)
+                self.source_root = new_root
+                self.snapshots = snapshots
+                self.bindings.clear()
+                # Keep staged values and captured AWS evidence. Reapprove after changing source.
+                self.approved.clear(); self.change_sets.clear(); self.plans.clear()
+                self.revision = secrets.token_urlsafe(12)
+            if not changed and self.settings_path:
+                settings.save_directory(self.settings_path,new_root)
+            return {"configured":bool(new_root),"root":str(new_root) if new_root else "","revision":self.revision,
+                    "changed":changed,"pending":len(self.staged)}
         if action in ("source-catalog", "source-file"):
             if not self.source_root:
                 raise ReviewError("Link a local template directory first")
@@ -1694,11 +1757,52 @@ class ReviewSession:
 <a data-tab="repair" href="#overview">Plan &amp; Repair</a>
 <a data-tab="verify" href="#verify-menu">Verify</a>
 <a data-tab="investigate" href="#investigate-menu">Investigate</a>
+<a data-tab="settings" href="#settings-menu">Settings</a>
 </nav>
 <hr class="sidebar-separator">
 <div class="side-context"><strong>Local session</strong>Reports and template proposals stay on this machine.</div>
 </aside>
 """
+        help_items = {
+            "home": ("Review the current AWS account and the last audit at a glance.", [
+                ("Account overview", "Counts stacks and compatible local templates for the selected profile and region."),
+                ("Stacks and tags", "Expand a stack to inspect its status and AWS tags."),
+                ("Executive summary", "Shows the latest audit totals. Select a count to open its resource list.")]),
+            "audit": ("Compare CloudFormation's deployed template, AWS resources and the linked local template to detect drift.", [
+                ("Search stacks", "Filter the account's stacks by name or ARN. Check one, several or all stacks in the current region."),
+                ("Refresh stacks", "Reload the stack inventory without changing the profile."),
+                ("Local template sources", "Find or create the corresponding YAML template for the selected stack using the global directory."),
+                ("Run audit", "Detect drift and capture the current inventory. Cancel stops local processing; work already started in AWS may continue."),
+                ("Download PDF", "Export the latest completed audit without raw property values.")]),
+            "repair": ("Review the audit findings, decide what each property should be and apply only approved changes.", [
+                ("Keep this value", "Choose the local template, deployed template or actual AWS value; the choice is staged, not applied immediately."),
+                ("Final value (JSON)", "Edit an individual property manually; JSON is the editor format, not the saved template format."),
+                ("Pending changes", "Approve individual decisions or a complete stack. Unapproved stacks remain unchanged."),
+                ("Save template", "Write the approved candidate to YAML locally, optionally replacing an audited YAML file with a backup."),
+                ("Deploy", "Prepare a drift-aware Change Set, inspect its impact and confirm execution. All detected drift in a targeted stack must be resolved and approved.")]),
+            "verify": ("Recheck selected resources against CloudFormation and compare current values without modifying AWS.", [
+                ("Resource selection", "Choose stacks, load their resources and search by logical ID, type or physical ID. Select one or several resources."),
+                ("Verify selected resources", "Run a fresh drift check for each resource. Expand a result to compare local, deployed and actual values when available."),
+                ("Cancel", "Stop local processing and retain completed results. An AWS request already started may continue.")]),
+            "investigate": ("Look for evidence of SQS queue deletion in AWS logs, including who performed the action and when.", [
+                ("Resource selection", "Select SQS queues from the inventory of the chosen stacks."),
+                ("CloudTrail Event History (90 days)", "Search recent management events in the active account and region."),
+                ("Historical CloudWatch Logs Insights", "Choose a CloudWatch log group and start date to search older retained events. Queries may incur charges."),
+                ("Investigate selected resources", "Show matching deletion events with timestamp, identity, source IP and request details. No matching events do not prove that no deletion occurred."),
+                ("Cancel", "Stop local processing and retain completed results. A historical AWS query may continue.")]),
+            "settings": ("Configure the shared local template directory once for all tools.", [
+                ("Template directory", "Choose the root containing project and environment directories. The active AWS profile determines compatible templates."),
+                ("Browse…", "Open the operating system folder picker."),
+                ("Link directory", "Save the source locally without reloading the page. Leave the field empty to unlink."),
+                ("Pending decisions", "Changing the linked directory preserves staged values and the AWS audit. Approvals must be reviewed again before deployment.")])
+        }
+        help_markup = ""
+        for tab,(description,options) in help_items.items():
+            help_markup += (f'<section class="tool-help" data-tool-help="{tab}" hidden><p>{t(description)}</p>'
+                            f'<details><summary>{t("How to use this tool")}</summary><dl>')
+            for name,explanation in options:
+                help_markup += f'<dt>{t(name)}</dt><dd>{t(explanation)}</dd>'
+            help_markup += '</dl></details></section>'
         menu = """
 <section class="card control-panel" id="home-menu">
 <div class="panel-heading"><h2>Account overview</h2></div><div class="panel-body">
@@ -1743,16 +1847,22 @@ class ReviewSession:
 """
         sidebar, menu = static_markup(lang, sidebar), static_markup(lang, menu)
         root_value = html_escape(str(self.source_root)) if self.source_root else ""
-        source_menu = (f'<section class="card control-panel" id="source-menu"><div class="panel-heading"><h2>{t("Local template sources")}</h2></div>'
-                       f'<div class="panel-body"><div class="field-row"><label class="field"><span>{t("Template directory")}</span>'
+        settings_menu = (f'<section class="card control-panel" id="settings-menu" hidden><div class="panel-heading"><h2>{t("Global template configuration")}</h2></div>'
+                       f'<div class="panel-body"><p class="muted">{t("Link one directory for all tools. The active AWS profile determines the environment.")}</p>'
+                       f'<div class="field-row"><label class="field"><span>{t("Template directory")}</span>'
                        f'<input id="source-root" value="{root_value}" placeholder="/path/to/infrastructure"></label>'
                        f'<div class="field-actions"><button type="button" id="choose-source-folder"{disabled}>{t("Browse…")}</button></div>'
                        f'<div class="field-actions"><button type="button" id="save-source"{disabled}>{t("Link directory")}</button></div></div>'
-                       f'<p class="muted">{t("The directory is read locally. Automatic matching uses the account environment and stack name; ambiguous matches require selection.")}</p>'
                        f'<p class="muted" id="source-context">{t("Environment inherited from the active AWS profile")}</p>'
-                       '<p id="source-status" aria-live="polite"></p>'
-                       '<div id="source-catalog" aria-live="polite"></div></div></section>')
-        menu += source_menu
+                       f'<p class="muted" id="source-lock-message" hidden>{t("Directory changes are paused while an operation runs. Your selections and results remain available.")}</p>'
+                       f'<p class="muted">{t("Changing the directory keeps the audit and staged values, but requires fresh approval. Previously exported audit reports are unchanged.")}</p>'
+                       '<p id="source-status" aria-live="polite"></p></div></section>')
+        source_menu = (f'<section class="card control-panel" id="source-menu"><details class="source-disclosure"><summary><strong>{t("Local template sources")}</strong>'
+                       f'<span class="muted" id="linked-root-label">{root_value or t("No directory linked")}</span></summary>'
+                       f'<div class="panel-body"><div class="field-actions"><a href="#settings-menu">{t("Manage directory in Settings")}</a></div>'
+                       '<div id="source-catalog" aria-live="polite"></div></div></details></section>')
+        menu = menu.replace('<section class="card control-panel" id="diagnostic-resources"',source_menu+'<section class="card control-panel" id="diagnostic-resources"',1)
+        menu += settings_menu
         snapshot = '<div class="snapshot-strip">' + ''.join(
             f'<span><b>{t(label)}:</b> {t(self.meta[key]) if key == "scope" and self.meta[key] in ("No audit yet","All non-deleted stacks in selected region") else html_escape(self.meta[key])}</span>'
             for label, key in (("Scope", "scope"), ("Profile", "profile"), ("Region", "region"), ("Generated (UTC)", "generated_at"))
@@ -1777,13 +1887,15 @@ class ReviewSession:
         return (head + f'<body class="console" data-running="{str(self.running).lower()}" data-region="{html_escape(self.aws.region)}" data-diagnostic="{html_escape(self.diagnostic.get("mode","") if self.diagnostic.get("running") else "")}">'
                 + topbar + '<div class="console-shell">' + sidebar
                 + f'<main class="workspace"><h1 class="page-title" id="page-title">{t("Audit stacks")}</h1>'
-                + menu + '<div id="audit-results">' + snapshot + report_body
+                + help_markup + menu + '<div id="audit-results">' + snapshot + report_body
                 + '</div>' + static_markup(lang,'<section class="card control-panel" id="batch-menu"><div class="panel-heading"><h2>Pending changes</h2></div><div class="panel-body"><div id="pending-list"></div><div class="field-actions"><button id="save-batch" disabled>Save template</button><button class="btn-primary" id="deploy-batch" disabled>Deploy</button></div><div id="batch-feedback"></div></div></section>') + '</main></div>'
                 + f'<script nonce="{self.nonce}">{NAV_SCRIPT}\nconst translations={json.dumps(ES if lang=="es" else {},ensure_ascii=False)};\n{SCRIPT}</script></body></html>')
 
 
 def serve(aws, report, meta, directory, cli, templates_dir=None, template_env="auto", account_env=None):
-    session = ReviewSession(aws, report, meta, Path(directory), cli, templates_dir, template_env, account_env)
+    settings_path = settings.config_path()
+    root = templates_dir if templates_dir is not None else settings.load_directory(settings_path)
+    session = ReviewSession(aws, report, meta, Path(directory), cli, root, template_env, account_env, settings_path)
 
     class Handler(BaseHTTPRequestHandler):
         def setup(self):

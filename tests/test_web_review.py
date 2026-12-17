@@ -375,6 +375,71 @@ class ReviewTests(unittest.TestCase):
             self.assertNotIn('id="investigate-stack"',page)
             self.assertIn("Verificar recursos seleccionados",page)
 
+    def test_global_source_change_preserves_audit_decisions_and_inventory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s=self.session(tmp)
+            s.source_root=Path(tmp)/"old";s.source_root.mkdir()
+            new=Path(tmp)/"new";new.mkdir()
+            folder=new/"staging";folder.mkdir()
+            template=copy.deepcopy(TEMPLATE)
+            template["Resources"]["Queue"]["Properties"]["VisibilityTimeout"]=70
+            (folder/"demo.yaml").write_text(cli.yaml.safe_dump(template))
+            s.evidence[("demo","Queue")]=DRIFT
+            s.snapshots["demo"]=(TEMPLATE,None,None)
+            s.staged[("demo","Queue","VisibilityTimeout")]={"present":True,"value":60}
+            s.approved.add(("demo","Queue","VisibilityTimeout"))
+            s.change_sets["demo"]="old"
+            s.diagnostic_resources[("demo","Queue")]={"logical":"Queue"}
+            s.diagnostic={"mode":"verify","results":[{"logical":"Queue"}]}
+            before=s.revision
+            with patch.object(s,"source_identity",return_value=("123456789012","development")),patch.object(cli,"one_drift") as detect:
+                result=s.dispatch("source-config",{"revision":before,"root":str(new)})
+                detect.assert_not_called()
+            self.assertEqual(result["root"],str(new))
+            self.assertNotEqual(result["revision"],before)
+            self.assertEqual(s.report,REPORT)
+            self.assertEqual(s.evidence[("demo","Queue")],DRIFT)
+            self.assertEqual(s.snapshots["demo"],(TEMPLATE,template,"staging/demo.yaml"))
+            self.assertEqual(s.staged[("demo","Queue","VisibilityTimeout")]["value"],60)
+            self.assertFalse(s.approved)
+            self.assertFalse(s.change_sets)
+            self.assertIn(("demo","Queue"),s.diagnostic_resources)
+            self.assertEqual(s.diagnostic["results"],[{"logical":"Queue"}])
+
+    def test_link_same_directory_does_not_reset_approvals_or_revision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s=self.session(tmp);s.source_root=Path(tmp)
+            key=("demo","Queue","VisibilityTimeout")
+            s.approved.add(key)
+            old=s.revision
+            result=s.dispatch("source-config",{"revision":old,"root":tmp})
+            self.assertFalse(result["changed"])
+            self.assertEqual(s.revision,old)
+            self.assertIn(key,s.approved)
+
+    def test_config_busy_is_non_destructive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s=self.session(tmp);old=s.revision;s.running=True
+            with self.assertRaises(ReviewError):
+                s.dispatch("source-config",{"revision":old,"root":tmp})
+            self.assertEqual(s.revision,old)
+            self.assertTrue(s.running)
+            self.assertEqual(s.report,REPORT)
+
+    def test_global_settings_and_tool_help_markup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s=self.session(tmp)
+            page=s.page("es")
+            self.assertIn('data-tab="settings"',page)
+            self.assertIn('id="settings-menu"',page)
+            self.assertIn('id="source-menu"',page)
+            self.assertIn('Administrar carpeta en Configuración',page)
+            self.assertIn('Cómo utilizar esta herramienta',page)
+            for tab in ("home","audit","repair","verify","investigate","settings"):
+                self.assertIn('data-tool-help="'+tab+'"',page)
+            self.assertLess(page.index('id="audit-menu"'),page.index('id="source-menu"'))
+            self.assertLess(page.index('id="settings-menu"'),page.index('id="source-root"'))
+
 
 if __name__ == "__main__":
     unittest.main()

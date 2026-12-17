@@ -193,3 +193,19 @@ CONSOLE_CSS += """
 .console #historical-settings{margin:14px 0}
 @media(max-width:650px){.console .diagnostic-type-col{width:24%}.console .diagnostic-table .audit-status-col{width:85px}}
 """
+CONSOLE_CSS += """
+.console .tool-help{margin:0 0 18px;border:1px solid var(--line);background:#fff;border-radius:6px;padding:14px 18px}
+.console .tool-help>p{margin:0 0 8px;color:#344d5e}
+.console .tool-help summary{font-weight:650;color:#146b86;cursor:pointer}
+.console .tool-help dl{display:grid;grid-template-columns:minmax(130px,220px) minmax(0,1fr);gap:10px 16px;margin:14px 0 0;font-size:13px}
+.console .tool-help dt{font-weight:650;color:#344d5e}
+.console .tool-help dd{margin:0;color:var(--muted)}
+.console .source-disclosure>summary{display:flex;align-items:center;gap:10px;padding:16px 20px;cursor:pointer;list-style:none}
+.console .source-disclosure>summary::-webkit-details-marker{display:none}
+.console .source-disclosure>summary::before{content:'▸';color:var(--muted)}
+.console .source-disclosure[open]>summary::before{content:'▾'}
+.console .source-disclosure .panel-body{border-top:1px solid var(--line)}
+.console #linked-root-label{margin-left:auto;text-align:right;overflow-wrap:anywhere;min-width:0}
+.console #source-lock-message{padding:8px 12px;background:#fff4df;border-left:3px solid #bd820d;color:#684900}
+@media(max-width:650px){.console .tool-help dl{grid-template-columns:1fr;gap:5px}.console .tool-help dd{margin-bottom:8px}.console .source-disclosure>summary{flex-wrap:wrap}.console #linked-root-label{margin-left:0;width:100%;text-align:left}}
+"""
