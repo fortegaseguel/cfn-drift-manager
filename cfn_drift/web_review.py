@@ -380,6 +380,8 @@ const auditButton=document.getElementById('run-audit'), auditStatus=document.get
 const profileSelect=document.getElementById('aws-profile'), profileStatus=document.getElementById('profile-status');
 const cancelButton=document.getElementById('cancel-audit');
 const auditSelect=document.getElementById('audit-stack'), auditSearch=document.getElementById('audit-stack-search');
+const auditResults=document.getElementById('audit-stack-results'), auditResultsCount=document.getElementById('audit-results-count');
+const auditAll=document.getElementById('audit-all-stacks'), auditClear=document.getElementById('clear-audit-stacks');
 const auditManual=document.getElementById('audit-stack-manual'), auditManualRow=document.getElementById('audit-manual-row');
 const auditRefresh=document.getElementById('refresh-audit-stacks'), auditStackStatus=document.getElementById('audit-stack-status');
 const scopeKey='cfn-scope:'+document.getElementById('aws-profile').value+':'+document.body.dataset.region;
@@ -399,22 +401,47 @@ function updateAuditControls(){
   auditSearch.disabled=auditLocked||stacksLoading;auditRefresh.disabled=auditLocked||stacksLoading;
   auditButton.disabled=auditLocked||!accountConnected||!auditTarget()||stacksLoading;
   auditSelect.querySelectorAll('input').forEach(i=>i.disabled=auditLocked||stacksLoading);
+  auditAll.disabled=auditLocked||stacksLoading||!stacksLoaded||!availableStacks.length;
+  auditClear.disabled=auditLocked||stacksLoading||(!allSelected&&!selected.size);
 }
 function paintAuditStacks(){
   const q=normalize(auditSearch.value);
   const rows=availableStacks.filter(row=>normalize(row.name).includes(q)||normalize(row.stack).includes(q));
+  const scroll=auditSelect.closest('.audit-list-scroll'),top=scroll.scrollTop,focused=document.activeElement?.dataset.stackId;
   auditSelect.replaceChildren();
-  function checkbox(label,checked,change){
-    const l=el('label',label,'stack-choice');const i=el('input');i.type='checkbox';i.checked=checked;i.addEventListener('change',()=>{change(i.checked);persist();paintAuditStacks();scheduleSources();});l.prepend(i);auditSelect.append(l);
+  const count=allSelected?availableStacks.length:selected.size;
+  auditAll.checked=allSelected; auditAll.indeterminate=!allSelected&&selected.size>0;
+  auditResultsCount.textContent=stacksLoaded?t('{shown} of {total} stacks in this profile and region',{shown:rows.length,total:availableStacks.length}):t('Loading AWS stacks…');
+  if(!rows.length){
+    const tr=el('tr'),td=el('td',stacksLoading?t('Loading AWS stacks…'):t('No matching stacks.'),'audit-empty');
+    td.colSpan=3;tr.append(td);auditSelect.append(tr);
   }
-  checkbox(t('All stacks')+' ('+availableStacks.length+')',allSelected,checked=>{allSelected=checked;selected.clear();});
-  for(const stack of rows)checkbox(stack.name+' · '+stack.status,allSelected||selected.has(stack.stack),checked=>{
-    if(allSelected){selected=new Set(availableStacks.map(s=>s.stack));allSelected=false;}
-    if(checked)selected.add(stack.stack);else selected.delete(stack.stack);
-  });
-  auditStackStatus.textContent=stacksLoaded?(allSelected?t('All stacks'):selected.size+' '+t('Selected stacks')+(selected.size?' · '+availableStacks.filter(r=>selected.has(r.stack)).map(r=>r.name).join(', '):''))+' · '+t('{shown} of {total} stacks in this profile and region',{shown:rows.length,total:availableStacks.length}):t('Loading AWS stacks…');
+  for(const stack of rows){
+    const checked=allSelected||selected.has(stack.stack);
+    const tr=el('tr');tr.classList.toggle('is-selected',checked);
+    const cell=el('td',undefined,'audit-check-cell'),i=el('input');
+    i.type='checkbox';i.checked=checked;i.dataset.stackId=stack.stack;i.setAttribute('aria-label',stack.name);cell.append(i);
+    const name=el('td',undefined,'audit-name-cell');
+    name.append(el('span',stack.name,'audit-stack-name'));
+    if(stack.nested)name.append(el('span',t('Nested stack'),'audit-nested'));
+    const status=el('td',undefined,'audit-state-cell');
+    const tone=/FAILED|ROLLBACK|DELETE_IN_PROGRESS/.test(stack.status)?'bad':/IN_PROGRESS/.test(stack.status)?'warn':/COMPLETE$/.test(stack.status)?'ok':'';
+    status.append(el('span',stack.status,'badge '+tone));
+    tr.append(cell,name,status);auditSelect.append(tr);
+    i.addEventListener('change',()=>{
+      if(allSelected){selected=new Set(availableStacks.map(s=>s.stack));allSelected=false;}
+      if(i.checked)selected.add(stack.stack);else selected.delete(stack.stack);
+      persist();paintAuditStacks();scheduleSources();
+    });
+    tr.addEventListener('click',event=>{if(event.target!==i&&!i.disabled)i.click();});
+  }
+  auditStackStatus.textContent=stacksLoaded?(allSelected?t('All stacks')+' ('+count+')':count+' '+t('Selected stacks')):t('Loading AWS stacks…');
   updateAuditControls();
+  scroll.scrollTop=top;
+  if(focused){const next=[...auditSelect.querySelectorAll('input')].find(i=>i.dataset.stackId===focused);if(next&&!next.disabled)next.focus({preventScroll:true});}
 }
+auditAll.addEventListener('change',()=>{allSelected=auditAll.checked;selected.clear();persist();paintAuditStacks();scheduleSources();});
+auditClear.addEventListener('click',()=>{selected.clear();allSelected=false;persist();paintAuditStacks();scheduleSources();});
 async function loadAuditStacks(){
   if(auditLocked||stacksLoading)return;
   stacksLoading=true;paintAuditStacks();
@@ -440,7 +467,7 @@ async function loadAuditStacks(){
 }
 function chooseAuditStack(stack){selected=new Set([stack]);allSelected=false;persist();paintAuditStacks();scheduleSources();}
 auditRefresh.addEventListener('click',loadAuditStacks);
-auditSearch.addEventListener('input',()=>{persist();paintAuditStacks();});
+auditSearch.addEventListener('input',()=>{auditResults.open=true;persist();paintAuditStacks();auditSelect.closest('.audit-list-scroll').scrollTop=0;});
 updateAuditControls();
 if(!auditLocked)loadAuditStacks();
 const originalProfile=profileSelect.value;
@@ -1409,12 +1436,16 @@ class ReviewSession:
 <section class="card control-panel" id="audit-menu">
 <div class="panel-heading"><h2>Audit configuration</h2></div>
 <div class="panel-body">
-<div class="field-row"><label class="field audit-search"><span>Search stacks</span><input type="search" id="audit-stack-search" placeholder="Search stacks…"></label>
-<div class="field audit-select"><span>Stack</span><div id="audit-stack" class="stack-choices"></div></div>
-<div class="field-actions"><button type="button" id="refresh-audit-stacks">Refresh stacks</button>
-<button type="button" class="btn-primary" id="run-audit">Run audit</button></div></div>
+<div class="audit-toolbar">
+<label class="field audit-search"><span>Search stacks</span><input type="search" id="audit-stack-search" placeholder="Search stacks…"></label>
+<button type="button" id="refresh-audit-stacks">Refresh stacks</button></div>
+<details id="audit-stack-results" class="audit-results-disclosure" open>
+<summary><strong>Stack results</strong><span id="audit-results-count" class="muted" aria-live="polite"></span></summary>
+<div class="audit-selection-tools"><label class="stack-choice"><input type="checkbox" id="audit-all-stacks"> Select all stacks in this region</label><button type="button" id="clear-audit-stacks">Clear selection</button></div>
+<div class="audit-list-scroll"><table class="audit-stack-table"><colgroup><col class="audit-checkbox-col"><col><col class="audit-status-col"></colgroup><thead><tr><th scope="col"><span class="sr-only">Select</span></th><th scope="col">Stack name</th><th scope="col">Status</th></tr></thead><tbody id="audit-stack"></tbody></table></div>
+</details>
 <div class="field-row" id="audit-manual-row" hidden><label class="field"><span>Stack name or ARN</span><input id="audit-stack-manual" placeholder="Stack name or ARN"></label></div>
-<p class="muted" id="audit-stack-status" aria-live="polite"></p>
+<div class="audit-footer"><p class="muted" id="audit-stack-status" aria-live="polite"></p><button type="button" class="btn-primary" id="run-audit">Run audit</button></div>
 <progress id="audit-bar" aria-label="Audit progress" hidden></progress>
 <p id="audit-status" class="audit-feedback" aria-live="polite"></p>
 </div></section>

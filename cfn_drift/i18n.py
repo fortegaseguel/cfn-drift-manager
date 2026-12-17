@@ -206,3 +206,7 @@ ES.update({
     "Approve at least one pending change first":"Aprueba al menos un cambio pendiente.",
     "Resolve and approve all detected drift properties in each targeted stack before deployment":"Resuelve y aprueba todas las propiedades desviadas del stack que vas a desplegar."
 })
+ES.update({"Stack results":"Resultados de stacks","Stack name":"Nombre del stack","Select":"Seleccionar",
+           "Select all stacks in this region":"Seleccionar todos los stacks de esta región",
+           "Clear selection":"Limpiar selección","Nested stack":"Stack anidado",
+           "No matching stacks.":"No hay stacks que coincidan."})

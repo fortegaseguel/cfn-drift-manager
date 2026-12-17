@@ -287,5 +287,25 @@ class ReviewTests(unittest.TestCase):
                 factory.assert_called_once_with(tmp,"es")
 
 
+    def test_collapsible_audit_picker_markup(self):
+        from cfn_drift.console_style import CONSOLE_CSS
+        with tempfile.TemporaryDirectory() as tmp:
+            page = self.session(tmp).page("es")
+            # Search precedes the results disclosure; the audit action follows it.
+            search = page.index('id="audit-stack-search"')
+            results = page.index('id="audit-stack-results"')
+            table = page.index('id="audit-stack"',results)
+            run = page.index('id="run-audit"',table)
+            self.assertLess(search,results)
+            self.assertLess(results,table)
+            self.assertLess(table,run)
+            self.assertIn('<details id="audit-stack-results" class="audit-results-disclosure" open>',page)
+            self.assertIn('id="audit-all-stacks"',page)
+            self.assertIn('id="clear-audit-stacks"',page)
+            self.assertIn('Resultados de stacks',page)
+            self.assertIn('input[type="checkbox"]{appearance:auto;accent-color:var(--accent);width:16px',CONSOLE_CSS)
+            self.assertIn('table-layout:fixed',CONSOLE_CSS)
+
+
 if __name__ == "__main__":
     unittest.main()

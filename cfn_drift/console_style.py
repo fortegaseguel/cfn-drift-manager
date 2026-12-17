@@ -124,9 +124,36 @@ CONSOLE_CSS += """
 """
 
 CONSOLE_CSS += """
-.console .audit-search{flex:1 1 190px}
-.console .audit-select{flex:2 1 340px}
-.console #audit-stack{max-width:100%}
+.console .audit-toolbar{display:flex;gap:12px;align-items:flex-end;margin-bottom:14px}
+.console .audit-search{flex:1 1 auto;min-width:0}
+.console .audit-toolbar button{flex:0 0 auto;min-height:38px;white-space:nowrap}
+.console .audit-results-disclosure{border:1px solid var(--line);border-radius:6px;overflow:hidden;margin:0;background:#fff}
+.console .audit-results-disclosure>summary{display:flex;align-items:center;gap:10px;cursor:pointer;padding:12px 14px;background:#f5f8fa;list-style:none}
+.console .audit-results-disclosure>summary::-webkit-details-marker{display:none}
+.console .audit-results-disclosure>summary::before{content:'▸';color:#526775;font-size:16px}
+.console .audit-results-disclosure[open]>summary::before{content:'▾'}
+.console #audit-results-count{margin-left:auto;font-size:12px;text-align:right}
+.console .audit-selection-tools{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 14px;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.console .audit-selection-tools button{padding:5px 10px;white-space:nowrap}
+.console .audit-list-scroll{max-height:280px;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain}
+.console .audit-stack-table{table-layout:fixed;width:100%;border-collapse:separate;border-spacing:0}
+.console .audit-checkbox-col{width:46px}.console .audit-status-col{width:230px}
+.console .audit-stack-table th{position:sticky;top:0;z-index:1;padding:8px 12px;background:#edf2f5}
+.console .audit-stack-table td{padding:8px 12px;vertical-align:middle}
+.console .audit-stack-table tr{cursor:pointer}
+.console .audit-stack-table tr.is-selected td{background:#e6f3f3}
+.console .audit-stack-table tr:hover td{background:#f0f6f7}
+.console .audit-stack-table .audit-check-cell{text-align:center;padding:6px}
+.console .audit-stack-name{font-weight:600;overflow-wrap:anywhere}
+.console .audit-nested{display:inline-block;color:var(--muted);font-size:11px;margin-left:8px}
+.console .audit-state-cell .badge{white-space:normal;overflow-wrap:anywhere;max-width:100%}
+.console .audit-empty{padding:16px!important;text-align:center;color:var(--muted)}
+.console .audit-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:14px}
+.console .audit-footer button{flex:0 0 auto;min-width:115px}
+.console .audit-footer p{margin:0}
+.console .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+@media(max-width:900px){.console .audit-status-col{width:155px}}
+@media(max-width:650px){.console .audit-toolbar,.console .audit-footer{flex-wrap:wrap}.console .audit-toolbar .audit-search{flex:1 1 100%}.console .audit-status-col{width:115px}.console .audit-checkbox-col{width:34px}.console .audit-stack-table th,.console .audit-stack-table td{padding:6px}.console .audit-state-cell .badge{font-size:10px}.console .audit-selection-tools{padding:8px;flex-wrap:wrap}.console .audit-footer button{margin-left:auto}}
 .console #audit-manual-row{margin-top:12px}
 .console #audit-stack-status{margin-bottom:0}
 """
@@ -137,9 +164,9 @@ CONSOLE_CSS += """
 """
 
 CONSOLE_CSS += """
-.stack-choices{max-height:260px;overflow:auto;border:1px solid #aab9c2;border-radius:5px;padding:8px;background:white}
-.stack-choice{display:flex;align-items:center;gap:8px;padding:6px;font-size:13px}
-.stack-choice input{width:auto;flex:none}
+.console .stack-choice{display:flex;align-items:center;gap:8px;padding:4px;font-size:13px;margin:0;cursor:pointer}
+.console input[type="checkbox"]{appearance:auto;accent-color:var(--accent);width:16px;min-width:16px;max-width:16px;height:16px;min-height:16px;max-height:16px;padding:0;margin:0;flex:0 0 16px;vertical-align:middle}
+.console .stack-choice input[type="checkbox"]{margin:0}
 .scoped-template,.reconcile-property{border-top:1px solid #d8e0e5;padding:16px 0}
 .reconcile-property textarea{width:100%;font-family:monospace;padding:10px;margin:8px 0;border:1px solid #aab9c2;border-radius:4px}
 .reconcile-property button{margin:6px 8px 6px 0}
