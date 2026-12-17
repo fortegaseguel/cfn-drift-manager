@@ -81,10 +81,13 @@ def candidate(deployed, changes):
     return result
 
 
+YAML_EXTENSIONS = {".yaml", ".yml"}
+
+
 def create_local(root, relative, template, env, loader):
     path = Path(relative) if isinstance(relative,str) else Path("/")
-    if path.is_absolute() or ".." in path.parts or path.suffix.lower() not in source.EXTENSIONS:
-        raise ReviewError("Choose a relative YAML or JSON path inside the linked directory")
+    if path.is_absolute() or ".." in path.parts or path.suffix.lower() not in YAML_EXTENSIONS:
+        raise ReviewError("Choose a relative YAML path (.yaml or .yml) inside the linked directory")
     if source.env_score(path,env) is None:
         raise ReviewError("Selected template belongs to a different environment")
     for i in range(1,len(path.parts)):
@@ -95,7 +98,7 @@ def create_local(root, relative, template, env, loader):
     target = root / path
     if target.is_symlink():
         raise ReviewError("Symlinks are not allowed")
-    body = json.dumps(template,indent=2,ensure_ascii=False)+"\n" if path.suffix.lower()==".json" else yaml.safe_dump(template,sort_keys=False,allow_unicode=True)
+    body = yaml.safe_dump(template,sort_keys=False,allow_unicode=True)
     with os.fdopen(os.open(target,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),"w",encoding="utf-8") as stream:
         stream.write(body)
     return path.as_posix()
@@ -121,12 +124,14 @@ def prepare_change_set(aws, stack, template, info):
 
 def replace_local(root, relative, template, baseline, loader):
     target = source.checked_file(root,relative)
+    if target.suffix.lower() not in YAML_EXTENSIONS:
+        raise ReviewError("Save a new YAML file instead of overwriting a JSON template")
     if canonical(source.load_file(root,relative,loader)) != canonical(baseline):
         raise ReviewError("Local template changed since audit; run a new audit")
     backup = target.with_name(target.name+".backup-"+secrets.token_hex(4))
     with os.fdopen(os.open(backup,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),"wb") as stream:
         stream.write(target.read_bytes())
-    body = json.dumps(template,indent=2,ensure_ascii=False)+"\n" if target.suffix.lower()==".json" else yaml.safe_dump(template,sort_keys=False,allow_unicode=True)
+    body = yaml.safe_dump(template,sort_keys=False,allow_unicode=True)
     with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",dir=target.parent,delete=False) as stream:
         name=stream.name
         stream.write(body)

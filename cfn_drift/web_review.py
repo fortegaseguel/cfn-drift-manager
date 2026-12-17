@@ -228,7 +228,7 @@ async function browseTemplates(){
           catch(e){item.append(el('p',e.message,'error'));}
         }));
       }else if(row.status==='not_found'||row.status==='ambiguous'){
-        const path=el('input');path.placeholder=t('Relative template path');
+        const path=el('input');path.placeholder=t(row.status==='not_found'?'Relative YAML path (.yaml or .yml)':'Relative template path');
         if(row.status==='not_found')path.value=row.name+'.yaml';
         if(row.candidates?.length){
           const select=el('select');
@@ -563,9 +563,9 @@ document.getElementById('save-batch').addEventListener('click',async()=>{
     const overwrite=el('input');overwrite.type='checkbox';const overwriteLabel=el('label',t('Replace audited local file (backup created)'));overwriteLabel.prepend(overwrite);batchPanel.append(overwriteLabel);
     for(const row of data.stacks){
       const label=el('label',row.stack);const input=el('input');
-      input.value=row.path?row.path.replace(/\\.(yaml|yml|json)$/i,'.reconciled.$1'):(row.stack.split('/')[1]||row.stack)+'.reconciled.yaml';
+      input.value=row.path?row.path.replace(/\\.(yaml|yml|json)$/i,'.reconciled.yaml'):(row.stack.split('/')[1]||row.stack)+'.reconciled.yaml';
       paths[row.stack]=input;label.append(input);batchPanel.append(label);
-      overwrite.addEventListener('change',()=>{if(overwrite.checked&&row.path)input.value=row.path;});
+      overwrite.addEventListener('change',()=>{if(overwrite.checked&&row.path&&/\\.ya?ml$/i.test(row.path))input.value=row.path;});
     }
     batchPanel.append(actionButton(t('Save template files'),async()=>{
       try{const r=await api('reconcile-save',null,{overwrite:overwrite.checked,paths:Object.fromEntries(Object.entries(paths).map(([k,v])=>[k,v.value]))});batchPanel.replaceChildren(el('pre',fmt(r.saved)));}
@@ -917,8 +917,8 @@ class ReviewSession:
             for stack,template in candidates.items():
                 relative = paths.get(stack)
                 path = Path(relative) if isinstance(relative,str) else Path("/")
-                if path.is_absolute() or ".." in path.parts or path.suffix.lower() not in source.EXTENSIONS or source.env_score(path,env) is None:
-                    raise ReviewError("Choose a new relative template path for each stack")
+                if path.is_absolute() or ".." in path.parts or path.suffix.lower() not in reconcile.YAML_EXTENSIONS or source.env_score(path,env) is None:
+                    raise ReviewError("Choose a relative YAML path (.yaml or .yml) for each stack")
                 existing = (self.source_root/path).exists() or (self.source_root/path).is_symlink()
                 _,baseline,audited_path = self.snapshot_for(stack)
                 if existing:
@@ -1115,7 +1115,7 @@ class ReviewSession:
                 return payload, preview, "Adopt AWS reality", "Conflicting local literals will be replaced in the candidate only." if direction == "adopt_override" else "Saves a new candidate only. Review dependencies and deploy through your normal workflow.", f"SAVE {logical}"
             # Fingerprint includes both original and proposed template to detect any change.
             payload = {"original": template, "candidate": candidate, "changes": changes}
-            return payload, changes, "Adopt AWS reality", "Saves a NEW JSON template candidate locally. Does not deploy or edit your source repository.", f"SAVE {logical}"
+            return payload, changes, "Adopt AWS reality", "Saves a NEW YAML template candidate locally. Does not deploy or edit your source repository.", f"SAVE {logical}"
         if direction == "manual":
             drift, template, _ = self.fresh(key)
             context_error = None

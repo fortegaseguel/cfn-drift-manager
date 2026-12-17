@@ -85,7 +85,7 @@ class SourceTests(unittest.TestCase):
             req = {"key":"0:0","revision":s.revision}
             plan = s.dispatch("plan", {**req,"direction":"adopt"})
             result = s.dispatch("apply", {**req,"plan":plan["id"],"confirmation":plan["confirmation"]})
-            saved = json.loads(Path(result["result"]["path"]).read_text())
+            saved = cli.yaml.safe_load(Path(result["result"]["path"]).read_text())
             self.assertIn("Pending", saved["Resources"])
             self.assertEqual(saved["Resources"]["Queue"]["Properties"]["VisibilityTimeout"],60)
             self.assertEqual(json.loads((self.root/"prod/demo.yml").read_text()), draft)
@@ -135,7 +135,7 @@ class SourceTests(unittest.TestCase):
                 ({**DRIFT,"Timestamp":"second"}, TEMPLATE,TEMPLATE["Resources"]["Queue"])]):
             plan = s.dispatch("plan", {**req,"direction":"adopt_override"})
             result = s.dispatch("apply", {**req,"plan":plan["id"],"confirmation":plan["confirmation"]})
-            self.assertEqual(json.loads(Path(result["result"]["path"]).read_text())["Resources"]["Queue"]["Properties"]["VisibilityTimeout"],60)
+            self.assertEqual(cli.yaml.safe_load(Path(result["result"]["path"]).read_text())["Resources"]["Queue"]["Properties"]["VisibilityTimeout"],60)
         draft["Resources"]["Queue"]["Properties"]["VisibilityTimeout"] = {"Ref":"Timeout"}
         self.write("prod/demo.yml", draft)
         with patch.object(s,"fresh",return_value=(DRIFT,TEMPLATE,TEMPLATE["Resources"]["Queue"])):

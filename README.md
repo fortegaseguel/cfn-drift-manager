@@ -66,7 +66,7 @@ drift detection and repairs require explicit actions. Ctrl+C stops the local ser
 - **Keep template:** previews an existing SQS repair plan. Type the displayed
   confirmation to apply; the adapter rechecks state before writing. Unsupported
   resource types or changes require manual remediation.
-- **Keep AWS reality:** generates a new JSON template proposal in the report
+- **Keep AWS reality:** generates a new YAML template proposal in the report
   directory after typed confirmation. Tag lists are compared by key, not ordering. Literal tag updates and new explicit resource tags can be adopted while preserving unrelated source expressions. Inherited, ambiguous, removed, or intrinsic-backed tags remain manual. Only explicitly declared literal properties
   matching the expected value exactly are supported. Intrinsics, inherited
   properties, transforms, deleted resources, and ambiguous changes are refused.
@@ -138,7 +138,7 @@ more stacks, or **All stacks**. Selections survive folder linking, language
 changes and audit completion in the same browser tab. The scope also drives
 automatic local template matching; no second stack selector is needed.
 
-If a template is missing, choose a relative YAML/JSON path inside the linked
+If a template is missing, choose a relative YAML (.yaml or .yml) path inside the linked
 root and create it from CloudFormation's original deployed template. Existing
 files are not overwritten. Ambiguous matches require explicit selection.
 For all stacks, unmatched local templates are also listed.
@@ -159,7 +159,7 @@ deploying. By default it creates a new file; explicitly opting to replace the
 audited local file creates a backup and rejects changed source files.
 The candidate starts from the original deployed template and applies only
 approved property decisions; unselected local edits are not included.
-YAML comments and formatting are not preserved.
+New and updated templates are always saved as YAML. Existing JSON templates can be read and compared, but must be saved as new YAML files rather than overwritten. YAML comments and formatting are not preserved.
 
 **Deploy** prepares drift-aware CloudFormation UPDATE change sets using
 `--deployment-mode REVERT_DRIFT` and previous parameter values. A current AWS

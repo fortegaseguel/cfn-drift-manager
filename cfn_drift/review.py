@@ -236,8 +236,9 @@ def save_candidate(template, logical, directory, kind="template-proposal"):
     if kind not in ("template-proposal", "manual-review"):
         raise ReviewError("Unsupported artifact type")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-    path = Path(directory) / f"{kind}-{logical}-{stamp}.json"
-    data = json.dumps(template, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+    suffix = "yaml" if kind == "template-proposal" else "json"
+    path = Path(directory) / f"{kind}-{logical}-{stamp}.{suffix}"
+    data = yaml.safe_dump(template,sort_keys=False,allow_unicode=True) if kind == "template-proposal" else json.dumps(template, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:

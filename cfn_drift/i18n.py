@@ -210,3 +210,10 @@ ES.update({"Stack results":"Resultados de stacks","Stack name":"Nombre del stack
            "Select all stacks in this region":"Seleccionar todos los stacks de esta región",
            "Clear selection":"Limpiar selección","Nested stack":"Stack anidado",
            "No matching stacks.":"No hay stacks que coincidan."})
+ES.update({
+    "Choose a relative YAML path (.yaml or .yml) inside the linked directory":"Elige una ruta YAML relativa (.yaml o .yml) dentro de la carpeta vinculada.",
+    "Choose a relative YAML path (.yaml or .yml) for each stack":"Elige una ruta YAML relativa (.yaml o .yml) para cada stack.",
+    "Relative YAML path (.yaml or .yml)":"Ruta YAML relativa (.yaml o .yml)",
+    "Save a new YAML file instead of overwriting a JSON template":"Guarda un archivo YAML nuevo en lugar de sobrescribir el template JSON.",
+    "Saves a NEW YAML template candidate locally. Does not deploy or edit your source repository.":"Guarda un NUEVO template candidato YAML local. No despliega ni modifica tu repositorio fuente."
+})

@@ -70,7 +70,8 @@ class ReviewTests(unittest.TestCase):
                 result = s.dispatch("apply", {**req,"plan":plan["id"],"confirmation":plan["confirmation"]})
                 file = Path(result["result"]["path"])
                 self.assertEqual(file.stat().st_mode & 0o777, 0o600)
-                self.assertEqual(json.loads(file.read_text())["Resources"]["Queue"]["Properties"]["VisibilityTimeout"],60)
+                self.assertEqual(file.suffix,".yaml")
+                self.assertEqual(cli.yaml.safe_load(file.read_text())["Resources"]["Queue"]["Properties"]["VisibilityTimeout"],60)
                 with self.assertRaises(ReviewError):
                     s.dispatch("apply", {**req,"plan":plan["id"],"confirmation":plan["confirmation"]})
 

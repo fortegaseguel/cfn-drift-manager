@@ -153,3 +153,20 @@ class ReconcileTests(unittest.TestCase):
             self.assertEqual(len(saved["saved"]),1)
             self.assertTrue((Path(tmp)/"project/staging/approved.yml").is_file())
             self.assertFalse((Path(tmp)/"project/staging/unapproved.yml").exists())
+
+    def test_local_template_outputs_are_yaml_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            with self.assertRaisesRegex(ReviewError,"YAML"):
+                reconcile.create_local(root,"staging/demo.json",TEMPLATE,"development",cli.TemplateLoader)
+            self.assertFalse((root/"staging").exists())
+            template=copy.deepcopy(TEMPLATE)
+            template["Resources"]["Queue"]["Properties"]["QueueName"]={"Fn::Sub":"${AWS::StackName}-queue"}
+            created=reconcile.create_local(root,"staging/demo.yaml",template,"development",cli.TemplateLoader)
+            self.assertEqual(local_source.load_file(root,created,cli.TemplateLoader),template)
+            self.assertIn("Fn::Sub:",(root/created).read_text())
+            original=root/"staging/legacy.json"
+            original.write_text(json.dumps(template))
+            with self.assertRaisesRegex(ReviewError,"YAML"):
+                reconcile.replace_local(root,"staging/legacy.json",template,template,cli.TemplateLoader)
+            self.assertEqual(json.loads(original.read_text()),template)
