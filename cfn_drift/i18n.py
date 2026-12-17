@@ -285,3 +285,24 @@ ES.update({
     "Pending decisions":"Decisiones pendientes",
     "Changing the linked directory preserves staged values and the AWS audit. Approvals must be reviewed again before deployment.":"Cambiar la carpeta vinculada conserva los valores pendientes y la auditoría de AWS. Debes revisar y aprobar nuevamente antes del despliegue."
 })
+
+ES.update({
+    "Select and approve":"Seleccionar y aprobar",
+    "Approve edited value":"Aprobar valor editado",
+    "Approved — ready to save or deploy":"Aprobado — listo para guardar o desplegar",
+    "Select an approval checkbox below before saving or deploying.":"Aprueba al menos una decisión antes de guardar o desplegar.",
+    "Choose template destinations":"Elegir destinos de los templates",
+    "Destination folder":"Carpeta de destino",
+    "YAML filename":"Nombre del archivo YAML",
+    "Templates saved":"Templates guardados",
+    "Deployment target":"Destino del despliegue",
+    "Default AWS credentials":"Credenciales AWS predeterminadas",
+    "Choose and approve a value from a source, or approve your edited value. AWS is unchanged until deployment.":"Selecciona y aprueba un valor de origen o el valor editado. AWS no cambia hasta el despliegue.",
+    "Choose a YAML destination for each approved stack":"Elige un destino YAML para cada stack aprobado",
+    "Choose a destination folder and YAML filename":"Elige una carpeta y un nombre de archivo YAML",
+    "Choose an absolute destination folder":"Elige una ruta de carpeta absoluta",
+    "Choose an existing folder and a new YAML filename":"Elige una carpeta existente y un nombre de archivo YAML nuevo",
+    "AWS deployment context changed; prepare a new change set":"Cambió la cuenta, perfil o región de AWS; prepara otro Change Set",
+    "Stack account or region does not match the selected AWS profile":"La cuenta o región del stack no coincide con el perfil AWS seleccionado",
+    "Update AWS CLI v2 to support drift-aware change sets; no regular deployment was attempted":"Actualiza AWS CLI v2 para usar Change Sets con drift; no se intentó un despliegue normal"
+})

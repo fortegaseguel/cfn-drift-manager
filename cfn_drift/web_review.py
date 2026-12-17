@@ -141,23 +141,25 @@ async function review(button){
       const editor=el('textarea');editor.rows=4;
       const absent=el('input');absent.type='checkbox';
       const absentLabel=el('label',t('Remove property'));absentLabel.prepend(absent);
-      const feedback=el('p',row.staged?t('Staged'):'','muted');
+      const feedback=el('p',row.staged?t(row.approved?'Approved — ready to save or deploy':'Staged'):'','muted');
       const setEditor=cell=>{editor.value=JSON.stringify(cell.value,null,2);absent.checked=!cell.present;};
       setEditor(row.staged||row.deployed);
       async function stage(direction){
         try{
-          let extra={property:row.property,direction};
+          let extra={property:row.property,direction,approve:direction!=='remove'};
           if(direction==='manual')extra.manual={present:!absent.checked,value:absent.checked?null:JSON.parse(editor.value)};
-          await api('reconcile-stage',key,extra);
-          feedback.textContent=direction==='remove'?t('Decision removed'):t('Staged');
-          if(row[direction])setEditor(row[direction]);
+          const result=await api('reconcile-stage',key,extra);
+          const decision=result.pending.find(r=>r.stack===data.stack&&r.logical===data.logical&&r.property===row.property);
+          setEditor(decision?decision.value:row.deployed);
+          feedback.textContent=direction==='remove'?t('Decision removed'):t('Approved — ready to save or deploy');
+          document.getElementById('batch-feedback').replaceChildren();
           await pending();
         }catch(e){feedback.textContent=e.message;}
       }
       for(const [dir,label] of [['local','Local template'],['deployed','Deployed template'],['actual','AWS actual']]){
         const cell=row[dir],col=el('div',undefined,'threeway-col');
         col.append(el('h4',t(label)),el('pre',!cell.known?t('not reported'):cell.present?JSON.stringify(cell.value,null,2):t('Absent')));
-        const b=actionButton(t('Keep this value'),()=>stage(dir));b.disabled=!cell.known;col.append(b);
+        const b=actionButton(t('Select and approve'),()=>stage(dir));b.disabled=!cell.known;col.append(b);
         if(dir==='deployed'&&row.expected.known&&JSON.stringify(row.expected.value)!==JSON.stringify(cell.value))col.append(el('p',t('Resolved stack expectations')),el('pre',fmt(row.expected.value)));
         grid.append(col);
       }
@@ -170,7 +172,7 @@ async function review(button){
         section.append(table);
       }
       section.append(grid,el('label',t('Final value (JSON)')),editor,absentLabel,
-        actionButton(t('Stage manual value'),()=>stage('manual')),actionButton(t('Remove decision'),()=>stage('remove')),feedback);
+        actionButton(t('Approve edited value'),()=>stage('manual')),actionButton(t('Remove decision'),()=>stage('remove')),feedback);
       panel.append(section);
     }
   }catch(e){panel.replaceChildren(el('p',e.message,'error'));}
@@ -331,7 +333,7 @@ function tabFromHash(){
   if(hash==='#settings-menu')return 'settings';
   if(hash==='#verify-menu')return 'verify';
   if(hash==='#investigate-menu')return 'investigate';
-  if(hash==='#overview'||hash.startsWith('#resource-')||hash.startsWith('#stack-')||hash.startsWith('#group-')||hash.startsWith('#index-')||hash==='#resource-inventory')return 'repair';
+  if(hash==='#batch-menu'||hash==='#overview'||hash.startsWith('#resource-')||hash.startsWith('#stack-')||hash.startsWith('#group-')||hash.startsWith('#index-')||hash==='#resource-inventory')return 'repair';
   return hash==='#audit-menu'||document.body.dataset.running==='true'?'audit':'home';
 }
 tabLinks.forEach(link=>link.addEventListener('click',()=>selectTab(link.dataset.tab)));
@@ -553,9 +555,9 @@ async function pending(){
   const panel=document.getElementById('pending-list'),data=await api('reconcile-pending',null);
   const approved=data.pending.filter(row=>row.approved);
   panel.replaceChildren(el('p',approved.length+' / '+data.pending.length+' '+t('Approved decisions')));
-  document.getElementById('save-batch').disabled=!approved.length;
-  document.getElementById('deploy-batch').disabled=!approved.length;
-  if(data.pending.length)panel.append(el('p',t('Approve individual decisions or a whole stack. Unapproved stacks will not be deployed.'),'muted'));
+  document.getElementById('save-batch').disabled=!data.pending.length;
+  document.getElementById('deploy-batch').disabled=!data.pending.length;
+  if(data.pending.length)panel.append(el('p',t(approved.length?'Approve individual decisions or a whole stack. Unapproved stacks will not be deployed.':'Select an approval checkbox below before saving or deploying.'),'muted'));
   const groups=new Map();
   for(const row of data.pending){
     if(!groups.has(row.stack))groups.set(row.stack,[]);
@@ -590,29 +592,65 @@ async function pending(){
   return data;
 }
 const batchPanel=document.getElementById('batch-feedback');
+async function requireApprovals(){
+  const data=await pending();
+  if(!data.stacks.length){
+    batchPanel.replaceChildren(el('p',t('Approve at least one pending change first'),'error'));
+    return null;
+  }
+  return data;
+}
+async function pickSaveFolder(input,button){
+  button.disabled=true;
+  try{
+    await api('folder-picker-start',null,{initial:input.value,lang:document.documentElement.lang});
+    while(true){
+      const result=await api('folder-picker-status',null);
+      if(!result.running){if(result.path)input.value=result.path;break;}
+      await delay(350);
+    }
+  }catch(e){batchPanel.append(el('p',e.message,'error'));}
+  finally{button.disabled=false;}
+}
 document.getElementById('save-batch').addEventListener('click',async()=>{
   try{
-    const data=await pending(),paths={};if(!data.stacks.length)return;batchPanel.replaceChildren(el('p',t('The candidate uses the deployed template plus staged decisions. Unselected local edits are not included.')));
-    const overwrite=el('input');overwrite.type='checkbox';const overwriteLabel=el('label',t('Replace audited local file (backup created)'));overwriteLabel.prepend(overwrite);batchPanel.append(overwriteLabel);
+    const data=await requireApprovals();if(!data)return;
+    const paths={};batchPanel.replaceChildren(el('h3',t('Choose template destinations')),el('p',t('The candidate uses the deployed template plus staged decisions. Unselected local edits are not included.')));
     for(const row of data.stacks){
-      const label=el('label',row.stack);const input=el('input');
-      input.value=row.path?row.path.replace(/\\.(yaml|yml|json)$/i,'.reconciled.yaml'):(row.stack.split('/')[1]||row.stack)+'.reconciled.yaml';
-      paths[row.stack]=input;label.append(input);batchPanel.append(label);
-      overwrite.addEventListener('change',()=>{if(overwrite.checked&&row.path&&/\\.ya?ml$/i.test(row.path))input.value=row.path;});
+      const card=el('div',undefined,'save-destination');card.append(el('h4',row.stack.split('/')[1]||row.stack));
+      const directory=el('input');directory.placeholder=t('Destination folder');
+      const filename=el('input');filename.placeholder=t('YAML filename');
+      const mapped=row.path?row.path.split('/'):[],oldName=mapped.pop();
+      directory.value=linkedRoot?[linkedRoot,...mapped].join('/'):data.default_directory;
+      filename.value=oldName?oldName.replace(/\\.(yaml|yml|json)$/i,'.reconciled.yaml'):(row.stack.split('/')[1]||row.stack)+'.reconciled.yaml';
+      const dirLabel=el('label',t('Destination folder'),'field');dirLabel.append(directory);
+      const fileLabel=el('label',t('YAML filename'),'field');fileLabel.append(filename);
+      const browse=actionButton(t('Browse…'),()=>pickSaveFolder(directory,browse));
+      const fields=el('div',undefined,'field-row');fields.append(dirLabel,browse,fileLabel);card.append(fields);
+      const overwrite=el('input');overwrite.type='checkbox';const label=el('label',t('Replace audited local file (backup created)'),'stack-choice');label.prepend(overwrite);
+      if(row.path&&/\\.ya?ml$/i.test(row.path)){
+        overwrite.addEventListener('change',()=>{if(overwrite.checked){directory.value=[linkedRoot,...mapped].join('/');filename.value=oldName;}});
+        card.append(label);
+      }
+      paths[row.stack]={directory,filename,overwrite};batchPanel.append(card);
     }
-    batchPanel.append(actionButton(t('Save template files'),async()=>{
-      try{const r=await api('reconcile-save',null,{overwrite:overwrite.checked,paths:Object.fromEntries(Object.entries(paths).map(([k,v])=>[k,v.value]))});batchPanel.replaceChildren(el('pre',fmt(r.saved)));}
-      catch(e){batchPanel.append(el('p',e.message,'error'));}
-    }));
+    const save=actionButton(t('Save template files'),async()=>{
+      save.disabled=true;
+      try{
+        const destinations=Object.fromEntries(Object.entries(paths).map(([k,v])=>[k,{directory:v.directory.value,filename:v.filename.value,overwrite:v.overwrite.checked}]));
+        const r=await api('reconcile-save',null,{destinations});batchPanel.replaceChildren(el('p',t('Templates saved')),el('pre',fmt(r.saved)));
+      }catch(e){batchPanel.append(el('p',e.message,'error'));save.disabled=false;}
+    });save.classList.add('btn-primary');batchPanel.append(save);
   }catch(e){batchPanel.textContent=e.message;}
 });
 document.getElementById('deploy-batch').addEventListener('click',async()=>{
-  batchPanel.replaceChildren(el('p',t('Preparing drift-aware change sets…')));
   try{
+    if(!await requireApprovals())return;
+    batchPanel.replaceChildren(el('p',t('Preparing drift-aware change sets…')));
     const plan=await api('reconcile-deploy',null);
     while(true){
       const data=await api('reconcile-preview',null,{token:plan.token});
-      batchPanel.replaceChildren();
+      batchPanel.replaceChildren(el('p',t('Deployment target')+': '+(plan.context.profile||t('Default AWS credentials'))+' · '+plan.context.account+' · '+plan.context.region));
       for(const [stack,preview] of Object.entries(data.previews)){
         const d=el('details');d.open=true;d.append(el('summary',stack+' · '+preview.Status),el('pre',fmt(preview)));batchPanel.append(d);
       }
@@ -1070,6 +1108,12 @@ class ReviewSession:
                   [(logical,prop,v) for (s,logical,prop),v in decisions.items() if s==stack])
                 for stack in dict.fromkeys(s for s,_,_ in decisions)}
 
+    @staticmethod
+    def validate_deploy_stack(stack, context):
+        parts = stack.split(":") if isinstance(stack,str) else []
+        if len(parts)!=6 or parts[0]!="arn" or parts[2]!="cloudformation" or parts[3]!=context["region"] or parts[4]!=context["account"] or not parts[5].startswith("stack/"):
+            raise ReviewError("Stack account or region does not match the selected AWS profile")
+
     def approved_candidates(self):
         candidates = self.candidates(approved_only=True)
         if not candidates:
@@ -1096,6 +1140,8 @@ class ReviewSession:
                 self.staged[(stack,logical,prop)] = reconcile.pick(row,data.get("direction"),data.get("manual"))
             # Editing a decision requires a new individual approval.
             self.approved.discard((stack,logical,prop))
+            if data.get("approve") is True and data.get("direction") != "remove":
+                self.approved.add((stack,logical,prop))
             self.change_sets.clear()
             return {"pending":self.pending()}
         if action == "reconcile-approve":
@@ -1119,36 +1165,79 @@ class ReviewSession:
             self.change_sets.clear()
             return {"pending":self.pending()}
         if action == "reconcile-pending":
-            return {"pending":self.pending(),"stacks":[{"stack":s,"path":self.snapshot_for(s)[2]} for s in self.candidates(approved_only=True)]}
+            return {"pending":self.pending(),"default_directory":str(Path(self.directory).expanduser().resolve()) if Path(self.directory).is_dir() else str(Path.home()),"stacks":[{"stack":s,"path":self.snapshot_for(s)[2]} for s in self.candidates(approved_only=True)]}
         if action == "reconcile-save":
-            if not self.source_root or not self.staged:
-                raise ReviewError("Link a directory and stage changes first")
-            paths = data.get("paths",{})
-            _,env = self.source_identity()
             candidates = self.approved_candidates()
-            # Never overwrite working source automatically. Save a new version for review.
+            paths = data.get("paths",{})
+            destinations = data.get("destinations")
+            if destinations is not None and not isinstance(destinations,dict):
+                raise ReviewError("Invalid save destinations")
             proposed = []
+            env = None
             for stack,template in candidates.items():
-                relative = paths.get(stack)
-                path = Path(relative) if isinstance(relative,str) else Path("/")
-                if path.is_absolute() or ".." in path.parts or path.suffix.lower() not in reconcile.YAML_EXTENSIONS or source.env_score(path,env) is None:
-                    raise ReviewError("Choose a relative YAML path (.yaml or .yml) for each stack")
-                existing = (self.source_root/path).exists() or (self.source_root/path).is_symlink()
-                _,baseline,audited_path = self.snapshot_for(stack)
-                if existing:
-                    if data.get("overwrite") is not True or relative != audited_path or baseline is None:
-                        raise ReviewError("Destination exists; explicitly confirm replacing the audited local file or choose a new path")
-                    if canonical(source.load_file(self.source_root,relative,self.cli.TemplateLoader)) != canonical(baseline):
-                        raise ReviewError("Local template changed since audit; run a new audit")
-                proposed.append((relative,template,baseline if existing else None))
-            if len({p for p,_,_ in proposed}) != len(proposed):
+                overwrite = data.get("overwrite") is True
+                if destinations is not None:
+                    target = destinations.get(stack)
+                    if not isinstance(target,dict):
+                        raise ReviewError("Choose a YAML destination for each approved stack")
+                    directory = target.get("directory")
+                    filename = target.get("filename")
+                    if not isinstance(directory,str) or not isinstance(filename,str) or not directory.strip() or Path(filename).name!=filename or Path(filename).suffix.lower() not in reconcile.YAML_EXTENSIONS:
+                        raise ReviewError("Choose a destination folder and YAML filename")
+                    root = Path(directory).expanduser()
+                    if not root.is_absolute() or ".." in root.parts:
+                        raise ReviewError("Choose an absolute destination folder")
+                    path = root / filename
+                    overwrite = target.get("overwrite") is True
+                else:
+                    relative = paths.get(stack)
+                    if not self.source_root or not isinstance(relative,str) or Path(relative).is_absolute() or ".." in Path(relative).parts:
+                        raise ReviewError("Choose a relative YAML path inside the linked directory")
+                    path = self.source_root / relative
+                if path.suffix.lower() not in reconcile.YAML_EXTENSIONS or path.is_symlink():
+                    raise ReviewError("Choose a YAML path (.yaml or .yml), not a symlink")
+                root = self.source_root
+                if root is not None and path.is_relative_to(root) and not path.resolve().is_relative_to(root):
+                    raise ReviewError("Symlinks are not allowed")
+                within = root is not None and path.resolve().is_relative_to(root)
+                if within:
+                    if not path.is_relative_to(root):
+                        raise ReviewError("Choose the canonical linked directory path")
+                    # Reject paths crossing symlinks within the linked directory.
+                    relative = path.relative_to(root).as_posix()
+                    if any(root.joinpath(*Path(relative).parts[:i]).is_symlink() for i in range(1,len(Path(relative).parts)+1)):
+                        raise ReviewError("Symlinks are not allowed")
+                    if env is None:
+                        _,env = self.source_identity()
+                    if source.env_score(Path(relative),env) is None:
+                        raise ReviewError("Selected template belongs to a different environment")
+                    _,baseline,audited_path = self.snapshot_for(stack)
+                    if path.exists():
+                        if not overwrite or relative!=audited_path or baseline is None:
+                            raise ReviewError("Destination exists; explicitly confirm replacing the audited local file or choose a new path")
+                        if canonical(source.load_file(root,relative,self.cli.TemplateLoader)) != canonical(baseline):
+                            raise ReviewError("Local template changed since audit; run a new audit")
+                    proposed.append((path,root,relative,template,baseline if path.exists() else None))
+                else:
+                    if destinations is None:
+                        raise ReviewError("Destination must stay inside the linked directory")
+                    if not path.parent.is_dir() or path.exists():
+                        raise ReviewError("Choose an existing folder and a new YAML filename")
+                    proposed.append((path,None,None,template,None))
+            if len({p.resolve() for p,_,_,_,_ in proposed})!=len(proposed):
                 raise ReviewError("Choose distinct paths")
             saved = []
-            for p,t,b in proposed:
-                if b is not None:
-                    saved.append(reconcile.replace_local(self.source_root,p,t,b,self.cli.TemplateLoader))
+            for path,root,relative,template,baseline in proposed:
+                if root is None:
+                    saved.append({"path":reconcile.save_external(path,template)})
+                elif baseline is not None:
+                    result = reconcile.replace_local(root,relative,template,baseline,self.cli.TemplateLoader)
+                    if destinations is not None:
+                        result = {k:str(root / v) for k,v in result.items()}
+                    saved.append(result)
                 else:
-                    saved.append({"path":reconcile.create_local(self.source_root,p,t,env,self.cli.TemplateLoader)})
+                    created = reconcile.create_local(root,relative,template,env,self.cli.TemplateLoader)
+                    saved.append({"path":str(root / created) if destinations is not None else created})
             return {"saved":saved}
         if action == "reconcile-deploy":
             if not self.staged:
@@ -1166,6 +1255,20 @@ class ReviewSession:
                         roots = {property_root(d["path"]) for d in resource["differences"]}
                         if not roots or any((stack,resource["logical_id"],p) not in self.approved for p in roots):
                             raise ReviewError("Resolve and approve all detected drift properties in each targeted stack before deployment")
+            account,_ = self.source_identity()
+            context = {"profile":self.aws.profile,"region":self.aws.region,"account":account}
+            stack_infos = {}
+            for stack in candidates:
+                if stack.startswith("arn:"):
+                    self.validate_deploy_stack(stack,context)
+                info = self.cli.stack_info(self.aws,stack)
+                stack_id = info.get("StackId")
+                if not stack_id:
+                    raise ReviewError("Could not verify the target stack identity")
+                self.validate_deploy_stack(stack_id,context)
+                if stack.startswith("arn:") and stack_id!=stack:
+                    raise ReviewError("AWS stack identity changed")
+                stack_infos[stack]=info
                 if canonical(load_original(self.aws,stack,self.cli.TemplateLoader)) != canonical(self.snapshot_for(stack)[0]):
                     raise ReviewError("Deployed template changed; run a new audit")
                 for logical in {l for s,l,_ in self.approved if s==stack}:
@@ -1176,16 +1279,32 @@ class ReviewSession:
                         raise ReviewError("AWS resource changed since audit; run a new audit")
             self.change_sets.clear()
             for stack,template in candidates.items():
-                info = self.cli.stack_info(self.aws,stack)
-                self.change_sets[stack] = reconcile.prepare_change_set(self.aws,stack,template,info)
+                info = stack_infos[stack]
+                try:
+                    self.change_sets[stack] = reconcile.prepare_change_set(self.aws,info["StackId"],template,info)
+                except self.cli.Failure as exc:
+                    self.change_sets.clear()
+                    if "--deployment-mode" in str(exc) and ("Unknown options" in str(exc) or "unrecognized arguments" in str(exc)):
+                        raise ReviewError("Update AWS CLI v2 to support drift-aware change sets; no regular deployment was attempted") from exc
+                    raise
             self.deploy_token = secrets.token_hex(8)
+            self.deploy_context = context
+            self.deploy_stack_ids = {s:i["StackId"] for s,i in stack_infos.items()}
             self.preview_fingerprint = None
-            return {"previews":self.change_sets,"token":self.deploy_token}
+            return {"previews":self.change_sets,"token":self.deploy_token,"context":context}
         if action in ("reconcile-preview","reconcile-execute"):
             if not self.change_sets or data.get("token") != self.deploy_token:
                 raise ReviewError("Prepare a new deployment preview")
+            account,_ = self.source_identity()
+            current = {"profile":self.aws.profile,"region":self.aws.region,"account":account}
+            if current != getattr(self,"deploy_context",None):
+                raise ReviewError("AWS deployment context changed; prepare a new change set")
             previews = {s:self.aws.call("cloudformation","describe-change-set","--change-set-name",i,"--include-property-values")
                         for s,i in self.change_sets.items()}
+            for stack,preview in previews.items():
+                self.validate_deploy_stack(preview.get("StackId"),current)
+                if preview.get("StackId") != self.deploy_stack_ids[stack]:
+                    raise ReviewError("Change set belongs to a different stack")
             if action == "reconcile-preview":
                 self.preview_fingerprint = canonical({s:{k:p.get(k) for k in ("Changes","Status","ExecutionStatus","StackId","ChangeSetId")} for s,p in previews.items()})
                 return {"previews":previews}
@@ -1775,7 +1894,7 @@ class ReviewSession:
                 ("Run audit", "Detect drift and capture the current inventory. Cancel stops local processing; work already started in AWS may continue."),
                 ("Download PDF", "Export the latest completed audit without raw property values.")]),
             "repair": ("Review the audit findings, decide what each property should be and apply only approved changes.", [
-                ("Keep this value", "Choose the local template, deployed template or actual AWS value; the choice is staged, not applied immediately."),
+                ("Select and approve", "Choose and approve a value from a source, or approve your edited value. AWS is unchanged until deployment."),
                 ("Final value (JSON)", "Edit an individual property manually; JSON is the editor format, not the saved template format."),
                 ("Pending changes", "Approve individual decisions or a complete stack. Unapproved stacks remain unchanged."),
                 ("Save template", "Write the approved candidate to YAML locally, optionally replacing an audited YAML file with a backup."),

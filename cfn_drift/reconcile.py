@@ -142,3 +142,18 @@ def replace_local(root, relative, template, baseline, loader):
         if os.path.exists(name):
             os.unlink(name)
     return {"path":relative,"backup":backup.relative_to(root).as_posix()}
+
+
+def save_external(path, template):
+    """Write a user-selected new YAML destination without changing the linked root."""
+    path = Path(path)
+    if not path.is_absolute() or ".." in path.parts or path.suffix.lower() not in YAML_EXTENSIONS:
+        raise ReviewError("Choose an absolute YAML path (.yaml or .yml)")
+    if not path.parent.is_dir():
+        raise ReviewError("Destination directory does not exist")
+    if path.is_symlink() or path.exists():
+        raise ReviewError("Destination exists; choose a new YAML filename")
+    body = yaml.safe_dump(template,sort_keys=False,allow_unicode=True)
+    with os.fdopen(os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),"w",encoding="utf-8") as stream:
+        stream.write(body)
+    return str(path)

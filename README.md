@@ -147,15 +147,15 @@ Run the audit and expand a resource to review each changed property in three
 columns: local template, original deployed template and AWS-reported actual
 value, with resolved stack expectations where applicable. The review uses
 the captured audit data rather than starting another drift detection.
-Choose a source or edit the final value as JSON; each choice is staged.
+Choose and approve a source value, or edit the final value as JSON and approve it directly in the property review.
 For inherited tags or intrinsic values, use the manual editor rather than
 flattening expressions without review. Actual values are only those
 CloudFormation reports. Raw values remain in session memory, not audit reports.
 
-At the bottom, approve individual pending properties or select the checkbox for an entire stack. New or edited decisions start unapproved. Unapproved stacks remain in the audit and are not included in save or deployment.
+At the bottom, approve individual pending properties or select the checkbox for an entire stack. You can revoke individual approvals before saving or deployment. Unapproved stacks remain in the audit and are not included in save or deployment.
 
 **Save template** writes only the approved candidate locally without
-deploying. By default it creates a new file; explicitly opting to replace the
+deploying. Choose a destination folder (including outside the linked directory) and a YAML filename for each approved stack. Use the native folder picker or type the path. By default it creates a new file; explicitly opting to replace the
 audited local file creates a backup and rejects changed source files.
 The candidate starts from the original deployed template and applies only
 approved property decisions; unselected local edits are not included.
@@ -164,7 +164,7 @@ New and updated templates are always saved as YAML. Existing JSON templates can 
 **Deploy** prepares drift-aware CloudFormation UPDATE change sets using
 `--deployment-mode REVERT_DRIFT` and previous parameter values. A current AWS
 CLI supporting this mode is required; there is no silent fallback to a regular
-change set. All detected drift properties in the targeted stacks must have
+change set. The active AWS profile and region are used explicitly, and STS verifies the account and target stack identity before preparation and execution. All detected drift properties in the targeted stacks must have
 explicitly approved decisions; deleted resources require dedicated recovery. Nested-stack updates
 and templates larger than the inline limit require the normal deployer.
 Review all returned AWS changes, replacements and ignored properties before

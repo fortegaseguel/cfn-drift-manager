@@ -79,8 +79,10 @@ class ReconcileTests(unittest.TestCase):
     def test_execute_requires_exact_preview_and_confirmation(self):
         with tempfile.TemporaryDirectory() as tmp:
             s=self.session(tmp);s.change_sets={STACK:"preview"};s.deploy_token="token"
-            ready={"Status":"CREATE_COMPLETE","ExecutionStatus":"AVAILABLE","Changes":[]}
-            s.aws.call.return_value=ready
+            ready={"Status":"CREATE_COMPLETE","ExecutionStatus":"AVAILABLE","Changes":[],"StackId":STACK}
+            s.deploy_context={"profile":"Dev","region":"us-east-1","account":"123456789012"}
+            s.deploy_stack_ids={STACK:STACK}
+            s.aws.call.side_effect=lambda *args: {"Account":"123456789012"} if args[:2]==("sts","get-caller-identity") else ready
             req={"revision":s.revision,"token":"token","confirmation":"DEPLOY"}
             with self.assertRaises(ReviewError):
                 s.dispatch("reconcile-execute",req)
@@ -109,7 +111,7 @@ class ReconcileTests(unittest.TestCase):
             self.assertEqual(set(s.approved_candidates()),{STACK})
             s.dispatch("reconcile-approve",{**req,"stack":other,"approved":True})
             s.dispatch("reconcile-approve",{**req,"stack":other,"approved":False})
-            with patch("cfn_drift.web_review.load_original",return_value=TEMPLATE),patch.object(cli,"one_drift",return_value=DRIFT),patch.object(cli,"stack_info",return_value={}),patch.object(reconcile,"prepare_change_set",return_value="approved-change-set") as prepare:
+            with patch("cfn_drift.web_review.load_original",return_value=TEMPLATE),patch.object(cli,"one_drift",return_value=DRIFT),patch.object(cli,"stack_info",return_value={"StackId":STACK}),patch.object(s,"source_identity",return_value=("123456789012","development")),patch.object(reconcile,"prepare_change_set",return_value="approved-change-set") as prepare:
                 result=s.dispatch("reconcile-deploy",req)
                 self.assertEqual(result["previews"],{STACK:"approved-change-set"})
                 prepare.assert_called_once()
@@ -170,3 +172,47 @@ class ReconcileTests(unittest.TestCase):
             with self.assertRaisesRegex(ReviewError,"YAML"):
                 reconcile.replace_local(root,"staging/legacy.json",template,template,cli.TemplateLoader)
             self.assertEqual(json.loads(original.read_text()),template)
+
+    def test_tag_approval_saves_to_chosen_external_yaml(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as dest:
+            s=self.session(tmp);req={"revision":s.revision,"key":"0:0"}
+            template=copy.deepcopy(TEMPLATE)
+            tags=[{"Key":"environment","Value":"dev"}]
+            template["Resources"]["Queue"]["Properties"]["Tags"]=tags
+            drift=copy.deepcopy(DRIFT)
+            drift["ExpectedProperties"]=json.dumps({"Tags":tags})
+            drift["ActualProperties"]=json.dumps({"Tags":[{"Key":"environment","Value":"old"}]})
+            drift["PropertyDifferences"]=[{"PropertyPath":"/Tags/0/Value","DifferenceType":"NOT_EQUAL"}]
+            s.snapshots[STACK]=(template,None,None)
+            s.evidence[(STACK,"Queue")]=drift
+            s.report[0]["resources"]=[cli.drift_summary(drift)]
+            final=[{"Key":"environment","Value":"staging"}]
+            result=s.dispatch("reconcile-stage",{**req,"property":"Tags","direction":"manual","manual":{"present":True,"value":final},"approve":True})
+            self.assertTrue(result["pending"][0]["approved"])
+            self.assertEqual(len(s.dispatch("reconcile-pending",req)["stacks"]),1)
+            targets={STACK:{"directory":dest,"filename":"chosen.yaml"}}
+            result=s.dispatch("reconcile-save",{**req,"destinations":targets})
+            path=Path(dest)/"chosen.yaml"
+            self.assertEqual(result["saved"][0]["path"],str(path))
+            self.assertEqual(local_source.load_file(Path(dest),"chosen.yaml",cli.TemplateLoader)["Resources"]["Queue"]["Properties"]["Tags"],final)
+            with self.assertRaises(ReviewError):
+                s.dispatch("reconcile-save",{**req,"destinations":targets})
+            with self.assertRaises(ReviewError):
+                s.dispatch("reconcile-save",{**req,"destinations":{STACK:{"directory":dest,"filename":"bad.json"}}})
+            with patch("cfn_drift.web_review.load_original",return_value=template),patch.object(cli,"one_drift",return_value=drift),patch.object(cli,"stack_info",return_value={"StackId":STACK}),patch.object(s,"source_identity",return_value=("123456789012","development")),patch.object(reconcile,"prepare_change_set",return_value="preview") as prepare:
+                result=s.dispatch("reconcile-deploy",req)
+                self.assertEqual(result["context"],{"profile":"Dev","region":"us-east-1","account":"123456789012"})
+                self.assertEqual(prepare.call_args.args[1],STACK)
+                with patch.object(s,"source_identity",return_value=("999999999999","production")):
+                    with self.assertRaisesRegex(ReviewError,"context changed"):
+                        s.dispatch("reconcile-execute",{**req,"token":result["token"],"confirmation":"DEPLOY"})
+
+    def test_deploy_refuses_stack_in_another_account(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s=self.session(tmp);req={"revision":s.revision,"key":"0:0"}
+            for prop in ("VisibilityTimeout","DelaySeconds"):
+                s.dispatch("reconcile-stage",{**req,"property":prop,"direction":"actual","approve":True})
+            with patch.object(s,"source_identity",return_value=("999999999999","production")),patch.object(reconcile,"prepare_change_set") as prepare:
+                with self.assertRaisesRegex(ReviewError,"account or region"):
+                    s.dispatch("reconcile-deploy",req)
+                prepare.assert_not_called()
