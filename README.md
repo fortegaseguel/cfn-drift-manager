@@ -2,7 +2,12 @@
 
 Personal, provider-native CLI for auditing CloudFormation drift, investigating SQS queue deletions, and selectively repairing missing dead-letter queues without redeploying the stack.
 
-**Status:** v0.6.3. Audit supports all resource types exposed by CloudFormation; remediation is intentionally limited to SQS DLQ recreation and tag-only discrepancies. Not a general-purpose auto-repair engine.
+**Status:** see `version` in `pyproject.toml`. Audit supports all resource types exposed by CloudFormation. Two separate features can write to AWS:
+
+- **`repair`** (CLI and **Keep template** in the UI): limited to SQS DLQ recreation and tag-only discrepancies. It never updates a stack.
+- **Deploy** (local web interface only): creates and, after you type `DEPLOY`, executes CloudFormation change sets. These can modify or **replace any resource** in the approved stacks.
+
+Not a general-purpose auto-repair engine.
 
 ## Install
 
@@ -172,7 +177,7 @@ typing `DEPLOY`. The tool requests execution, not completion; multiple stack
 updates are not atomic. Change sets can contain dependent changes beyond the
 selected properties. Use an appropriately scoped deployment role.
 
-The older CLI repair and investigation commands remain available. New audits,
+The CLI repair and investigation commands remain available. New audits,
 profile switches and source changes invalidate staged reconciliation; review
 again before applying changes.
 
@@ -258,7 +263,9 @@ CloudTrail Event History covers the last 90 days. An explicit CloudTrail CloudWa
 
 ## Repair safety model
 
-- Only SQS resources are writable in v0.5.1.
+This section covers the `repair` command only. **Deploy** in the web interface does update stacks; see [Interactive reconciliation](#interactive-reconciliation).
+
+- Only SQS resources are writable through `repair`.
 - Recreates a deleted DLQ only if an existing same-stack source queue references its original ARN. No source queue, SNS subscription, or ECS service is modified.
 - Retrieves the deployed template and stack parameters/tags. Supported template intrinsics: Ref to known values, Fn::Sub. Unresolved or unsupported expressions fail closed.
 - Uses original queue name, declared attributes and tags. Rechecks queue existence, current account, stable stack state, and resource drift before creation.
@@ -269,7 +276,7 @@ CloudTrail Event History covers the last 90 days. An explicit CloudTrail CloudWa
 
 ## Permissions
 
-Use a read-only audit role for listing/describing stacks/resources, retrieving templates, drift detection, SQS read APIs, STS identity and CloudTrail lookup. Historical investigation additionally needs Logs Insights start/get query permissions. For repair, assume a separately scoped role with sqs:CreateQueue and sqs:TagQueue restricted to intended queues; never grant broad delete or purge permissions just to use this tool. AWS service-side calls during drift detection may require additional read permissions for each resource type.
+Use a read-only audit role for listing/describing stacks/resources, retrieving templates, drift detection, SQS read APIs, STS identity and CloudTrail lookup. Historical investigation additionally needs Logs Insights start/get query permissions. For repair, assume a separately scoped role with sqs:CreateQueue and sqs:TagQueue restricted to intended queues; never grant broad delete or purge permissions just to use this tool. **Deploy** additionally needs permission to create, describe and execute change sets on the target stacks, plus whatever the stack's own resources require; keep it in a separate role and omit it if you only audit. AWS service-side calls during drift detection may require additional read permissions for each resource type.
 
 ## Development
 
